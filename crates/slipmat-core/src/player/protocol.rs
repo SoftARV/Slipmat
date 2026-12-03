@@ -261,6 +261,16 @@ pub enum Event {
     #[serde(rename = "nowPlaying")]
     NowPlaying { item: Option<Item>, queue: Queue },
 
+    /// What is streaming: the bitrate in kbps, and the asset flavor it was
+    /// read from when MusicKit exposes one. Either may be missing.
+    #[serde(rename = "quality")]
+    Quality {
+        #[serde(default)]
+        kbps: Option<u32>,
+        #[serde(default)]
+        flavor: Option<String>,
+    },
+
     #[serde(rename = "position", rename_all = "camelCase")]
     Position {
         #[serde(deserialize_with = "ms")]
@@ -515,6 +525,29 @@ pub struct Item {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn quality_reads_with_or_without_what_musickit_exposes() {
+        let full: Event =
+            serde_json::from_str(r#"{"event":"quality","kbps":256,"flavor":"28:ctrp256"}"#)
+                .expect("parses");
+        assert!(matches!(
+            full,
+            Event::Quality {
+                kbps: Some(256),
+                ..
+            }
+        ));
+        let bare: Event = serde_json::from_str(r#"{"event":"quality","kbps":null,"flavor":null}"#)
+            .expect("parses");
+        assert!(matches!(
+            bare,
+            Event::Quality {
+                kbps: None,
+                flavor: None
+            }
+        ));
+    }
+
     use super::*;
 
     #[test]

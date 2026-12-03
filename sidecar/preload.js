@@ -206,15 +206,52 @@ function emitModes() {
   })
 }
 
-function wireEvents() {
-  on('playbackStateDidChange', () =>
-    emit('playbackState', { state: stateName(pick(() => music.playbackState) ?? 0) }))
+// **256 kbps, asked for.** The web player streams AAC at 64 or 256 kbps, and
+// its asset picker falls back to 64 when nothing says otherwise. `bitrate` is
+// MusicKit's documented setting for this; a MusicKit without it is left alone.
+function askForHighBitrate() {
+  const high = pick(() => window.MusicKit.PlaybackBitrate.HIGH) ?? 256
+  if (pick(() => music.bitrate) === high) return
+  try {
+    music.bitrate = high
+  } catch (err) {
+    ipcRenderer.send('slipmat:event', {
+      event: 'hook-warning',
+      detail: `could not ask for ${high} kbps: ${err && err.message}`,
+    })
+  }
+}
 
-  on('nowPlayingItemDidChange', () =>
+// What is actually streaming: the bitrate the current item's asset was
+// picked at (its flavor ends in it, e.g. "28:ctrp256"), else the setting.
+// Sent only when it changes, since it is asked for on every state change.
+let lastQuality = null
+function emitQuality() {
+  const flavor = pick(() => music.nowPlayingItem.flavor)
+  const fromFlavor = typeof flavor === 'string' ? flavor.match(/(\d+)$/) : null
+  const kbps = Number(fromFlavor ? fromFlavor[1] : pick(() => music.bitrate)) || null
+  const quality = { kbps, flavor: typeof flavor === 'string' ? flavor : null }
+  const key = JSON.stringify(quality)
+  if (key === lastQuality) return
+  lastQuality = key
+  emit('quality', quality)
+}
+
+function wireEvents() {
+  // The asset — and so the bitrate — is chosen as an item starts to play,
+  // which is a state change rather than the item change before it.
+  on('playbackStateDidChange', () => {
+    emit('playbackState', { state: stateName(pick(() => music.playbackState) ?? 0) })
+    emitQuality()
+  })
+
+  on('nowPlayingItemDidChange', () => {
     emit('nowPlaying', {
       item: serializeItem(pick(() => music.nowPlayingItem)),
       queue: currentQueue('position'),
-    }))
+    })
+    emitQuality()
+  })
 
   on('playbackTimeDidChange', () =>
     emit('position', {
@@ -544,6 +581,7 @@ function wire(trigger) {
       return false
     }
   }
+  askForHighBitrate()
   wireEvents()
 
   // The developer token can land a beat after MusicKit itself. main.js also

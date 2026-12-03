@@ -45,6 +45,8 @@ pub struct PlayerState {
     pub volume: f64,
     pub shuffle: bool,
     pub repeat: RepeatMode,
+    /// The bitrate streaming now, in kbps, when the sidecar can tell.
+    pub quality_kbps: Option<u32>,
     /// When `position_ms` was last set, so the UI can interpolate between the
     /// sidecar's coarse `playbackTimeDidChange` ticks without lying when paused.
     last_tick: Option<Instant>,
@@ -113,6 +115,10 @@ impl PlayerState {
             Event::Queue(queue) => {
                 self.apply_queue(queue);
                 true
+            }
+            Event::Quality { kbps, .. } => {
+                self.quality_kbps = *kbps;
+                false
             }
             _ => false,
         }

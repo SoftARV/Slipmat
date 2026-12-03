@@ -537,6 +537,10 @@ pub struct Snapshot {
     pub shuffle: bool,
     pub repeat: RepeatMode,
     pub can_next: bool,
+    /// The bitrate streaming now, in kbps: AAC 256 on the web player when it
+    /// is asked for, 64 when it is not. Absent when the sidecar cannot tell.
+    #[serde(default)]
+    pub quality_kbps: Option<u32>,
     pub can_previous: bool,
 }
 
