@@ -98,6 +98,8 @@ pub struct Daemon {
     /// is looked up: a client that never shows them should not cost a request
     /// per track, least of all one that leaves Apple for LRCLIB.
     pub lyrics_wanted: std::cell::Cell<bool>,
+    /// Discord's "Listening to", when a person has turned it on.
+    pub presence: RefCell<Option<crate::discord::Handle>>,
     /// Connections that said they are a window, so the tray knows whether
     /// "show" means bringing one forward or starting one.
     pub windows: std::cell::Cell<usize>,
@@ -174,6 +176,11 @@ impl Daemon {
         if let Some(mpris) = self.mpris.borrow().as_ref() {
             mpris.update(bus::state(self));
         }
+        if let Some(presence) = self.presence.borrow().as_ref() {
+            // Sent every time and filtered there: what is worth an update to
+            // Discord is its rule, not the publisher's.
+            presence.send_replace(self.presence());
+        }
         self.sync_tray();
     }
 
@@ -198,6 +205,36 @@ impl Daemon {
         tokio::task::spawn_local(async move {
             handle.update(|tray| tray.show(now)).await;
         });
+    }
+
+    /// What Discord should show: the playing track with its cover and its
+    /// place in time, or nothing while paused.
+    fn presence(&self) -> Option<crate::discord::Presence> {
+        let model = self.model.borrow();
+        let snap = model.snapshot();
+        if !snap.playing || snap.title.is_empty() {
+            return None;
+        }
+        let item = model.current_item()?;
+        let start_ms = crate::discord::now_ms() - snap.position_ms as i64;
+        Some(crate::discord::Presence {
+            track: snap.track_id.clone().unwrap_or_default(),
+            title: snap.title,
+            artist: snap.artist,
+            album: snap.album,
+            // Apple's own image URL: Discord fetches it, so the file on disk
+            // is no use to it.
+            cover: item
+                .artwork_template
+                .as_ref()
+                .map(|t| Artwork::new(t.clone()).url(512)),
+            link: item
+                .catalog_id
+                .as_ref()
+                .map(|id| format!("https://music.apple.com/song/{id}")),
+            start_ms,
+            end_ms: start_ms + snap.duration_ms as i64,
+        })
     }
 }
 
@@ -245,6 +282,7 @@ pub async fn run() -> Result<()> {
         art_for: RefCell::new(None),
         lyrics: RefCell::new((None, None)),
         lyrics_wanted: std::cell::Cell::new(false),
+        presence: RefCell::new(None),
         windows: std::cell::Cell::new(0),
         region: RefCell::new(None),
         tray: RefCell::new(None),
@@ -259,6 +297,10 @@ pub async fn run() -> Result<()> {
     // After the `Rc` exists: MPRIS holds one so a button on a bar can reach the
     // sidecar.
     *daemon.mpris.borrow_mut() = Some(bus::start(&daemon));
+    match crate::discord::client_id() {
+        Some(id) => *daemon.presence.borrow_mut() = Some(crate::discord::start(id)),
+        None => tracing::info!("discord presence is turned off"),
+    }
     let tray_daemon = daemon.clone();
     tokio::task::spawn_local(async move {
         let Some((handle, mut chosen)) = crate::tray::start().await else {
@@ -1921,6 +1963,7 @@ mod tests {
             art_for: RefCell::new(None),
             lyrics: RefCell::new((None, None)),
             lyrics_wanted: std::cell::Cell::new(false),
+            presence: RefCell::new(None),
             windows: std::cell::Cell::new(0),
             region: RefCell::new(None),
             tray: RefCell::new(None),

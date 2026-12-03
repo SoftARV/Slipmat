@@ -14,6 +14,7 @@
 //! pool — this process waits on I/O, it does not compute.
 
 mod bus;
+mod discord;
 mod heal;
 mod library;
 mod mixer;

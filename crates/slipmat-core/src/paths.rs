@@ -27,6 +27,12 @@ pub fn artwork_dir() -> Option<PathBuf> {
     Some(cache_dir()?.join("artwork"))
 }
 
+/// `$XDG_CONFIG_HOME/slipmat`, else `~/.config/slipmat` — where the GTK
+/// client keeps `settings.ini`, and where anything else a person chose goes.
+pub fn config_dir() -> Option<PathBuf> {
+    Some(xdg("XDG_CONFIG_HOME", ".config")?.join("slipmat"))
+}
+
 /// The repository's icons, when running from a build tree: an installed copy
 /// finds its icons in the system theme, a `cargo run` would find none.
 pub fn dev_icons() -> Option<PathBuf> {
