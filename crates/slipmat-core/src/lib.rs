@@ -12,6 +12,7 @@ pub mod catalog;
 pub mod entry;
 pub mod ipc;
 pub mod library_cache;
+pub mod lyrics;
 pub mod mpris;
 pub mod music;
 pub mod paths;

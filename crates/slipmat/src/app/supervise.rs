@@ -145,6 +145,8 @@ impl AppModel {
                     self.forget_session(sender);
                 }
             }
+            // The GTK client does not draw lyrics yet; the terminal does.
+            Event::Lyrics { .. } => {}
             Event::LibraryChanged => {
                 tracing::info!("the daemon refreshed the library");
                 self.reload_from_cache(sender);

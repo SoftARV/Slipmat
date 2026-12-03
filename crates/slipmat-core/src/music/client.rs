@@ -35,6 +35,9 @@ pub struct SearchResults {
 }
 
 const API_BASE: &str = "https://api.music.apple.com/v1";
+/// The host `music.apple.com` itself asks for lyrics. The token is the same
+/// one; the public API host does not serve every endpoint the web player uses.
+const AMP_BASE: &str = "https://amp-api.music.apple.com/v1";
 /// The origin the harvested developer token is minted for — see `get()`.
 const WEB_ORIGIN: &str = "https://music.apple.com";
 const WEB_REFERER: &str = "https://music.apple.com/";
@@ -562,6 +565,74 @@ impl Client {
             .await
             .with_context(|| format!("decoding {kind}"))?;
         Ok(parsed.data.into_iter().map(T::from).collect())
+    }
+
+    /// A song's lyrics as Apple's TTML, or `None` when it has none.
+    ///
+    /// **Word-timed first.** `syllable-lyrics` times every word, which is what
+    /// lets a client light a line up as it is sung; `lyrics` times only lines.
+    /// Each is tried on the web player's own host and then the public one, and
+    /// a refusal is not the end — the next combination may well answer. Every
+    /// attempt is logged with its status: this is the one call whose failure
+    /// is otherwise invisible, because LRCLIB quietly fills the gap.
+    pub async fn lyrics(&self, catalog_id: &str) -> Result<Option<String>> {
+        let mut last_err = None;
+        for kind in ["syllable-lyrics", "lyrics"] {
+            for base in [AMP_BASE, API_BASE] {
+                match self.lyrics_of(base, kind, catalog_id).await {
+                    Ok(Some(ttml)) => return Ok(Some(ttml)),
+                    Ok(None) => {}
+                    Err(err) => last_err = Some(err),
+                }
+            }
+        }
+        match last_err {
+            Some(err) => Err(err),
+            None => Ok(None),
+        }
+    }
+
+    async fn lyrics_of(&self, base: &str, kind: &str, catalog_id: &str) -> Result<Option<String>> {
+        let url = format!(
+            "{base}/catalog/{}/songs/{}/{kind}",
+            self.storefront,
+            urlencode(catalog_id)
+        );
+        let mut req = self
+            .http
+            .get(&url)
+            .bearer_auth(&self.developer_token)
+            .header("Origin", WEB_ORIGIN)
+            .header("Referer", WEB_REFERER);
+        if let Some(t) = &self.music_user_token {
+            req = req.header("Music-User-Token", t.as_str());
+        }
+        let res = req.send().await.context("fetching lyrics")?;
+        let status = res.status();
+        let host = base
+            .trim_start_matches("https://")
+            .split('/')
+            .next()
+            .unwrap_or(base);
+        if status == StatusCode::NOT_FOUND || status == StatusCode::NO_CONTENT {
+            tracing::info!(host, kind, %status, "Apple has no lyrics here");
+            return Ok(None);
+        }
+        if !status.is_success() {
+            tracing::info!(host, kind, %status, "Apple refused lyrics");
+            return Err(self.explain(res).await);
+        }
+        let body: serde_json::Value = res.json().await.context("decoding lyrics")?;
+        // The TTML has moved between attribute names across API versions;
+        // whichever is present and non-empty is the one.
+        let attributes = &body["data"][0]["attributes"];
+        let ttml = ["ttml", "ttmlLocalizations"]
+            .iter()
+            .find_map(|key| attributes[*key].as_str())
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned);
+        tracing::info!(host, kind, found = ttml.is_some(), "Apple lyrics");
+        Ok(ttml)
     }
 
     /// Catalog search. Needs only the developer token — no user token, no

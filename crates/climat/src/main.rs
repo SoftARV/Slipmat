@@ -827,6 +827,8 @@ impl App {
             // The daemon refuses things — removing the track it is playing is
             // the one that will be hit most. Saying so is rule 4's job.
             Event::Error { detail } => self.message = Some(Notice::bad(detail)),
+            // Lyrics, the account, recently added and the tray: not drawn here yet.
+            _ => {}
         }
     }
 }

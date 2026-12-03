@@ -152,6 +152,12 @@ pub enum Request {
     #[serde(rename = "subscribe")]
     Subscribe,
 
+    /// The current track's lyrics, as far as the daemon has them. Asked for on
+    /// attach for the same reason as `stage`: [`Event::Lyrics`] only fires when
+    /// the track changes or a fetch lands.
+    #[serde(rename = "lyrics")]
+    Lyrics,
+
     /// Show Apple's own sign-in.
     ///
     /// **The one thing that needs a window**, and the daemon has none of its
@@ -469,6 +475,17 @@ pub enum Event {
         id: String,
         header: Entry,
         entries: Vec<Entry>,
+    },
+
+    /// Lyrics for `track_id`. `lyrics` is `None` while they are being looked
+    /// for and empty when there are none, so a client can say which.
+    ///
+    /// **Carries the track it answers**, like `Results` carries its query: a
+    /// fetch for the last track can land after the next one has started.
+    #[serde(rename = "lyrics")]
+    Lyrics {
+        track_id: Option<String>,
+        lyrics: Option<crate::lyrics::Lyrics>,
     },
 
     /// The library changed under a client — a refresh landed, or a write

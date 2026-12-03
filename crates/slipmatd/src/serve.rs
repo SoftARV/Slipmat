@@ -13,6 +13,7 @@ use slipmat_core::entry::Entry;
 use slipmat_core::ipc::{
     self, CatalogFilter, Event, PageKind, Request, Stage, Transport, WriteAction,
 };
+use slipmat_core::lyrics::{self, Lyrics, Query as LyricsQuery};
 use slipmat_core::music::client::Client;
 use slipmat_core::music::types::Artwork;
 use slipmat_core::player::protocol::{Command, Event as PlayerEvent, PlaybackState};
@@ -90,6 +91,13 @@ pub struct Daemon {
     /// The artwork template already fetched, so a 500ms tick does not ask again
     /// for a file that is on disk.
     pub art_for: RefCell<Option<String>>,
+    /// The track the lyrics are for, and the lyrics once they land. Kept here
+    /// rather than refetched per client: every window shows the same song.
+    pub lyrics: RefCell<(Option<String>, Option<Lyrics>)>,
+    /// Whether any client has ever asked for lyrics. Until one does, nothing
+    /// is looked up: a client that never shows them should not cost a request
+    /// per track, least of all one that leaves Apple for LRCLIB.
+    pub lyrics_wanted: std::cell::Cell<bool>,
     /// Clients currently connected. The sidecar is only worth holding while
     /// somebody is listening, or something is playing for them to come back to.
     pub clients: std::cell::Cell<usize>,
@@ -203,6 +211,8 @@ pub async fn run() -> Result<()> {
         authorization_generation: std::cell::Cell::new(0),
         automatic_refresh: std::cell::Cell::new(None),
         art_for: RefCell::new(None),
+        lyrics: RefCell::new((None, None)),
+        lyrics_wanted: std::cell::Cell::new(false),
         clients: std::cell::Cell::new(0),
         idle: std::cell::Cell::new(false),
         wake: tokio::sync::Notify::new(),
@@ -588,6 +598,9 @@ fn on_event(daemon: &Rc<Daemon>, event: PlayerEvent) {
             );
             daemon.model.borrow_mut().tokens = Some(tokens.clone());
             maybe_refresh_library(daemon);
+            // A lookup held back for want of a token can go now. Cheap when
+            // there is none: it returns at once for a track already looked up.
+            fetch_lyrics(daemon);
         }
         _ => {}
     }
@@ -635,6 +648,7 @@ fn on_event(daemon: &Rc<Daemon>, event: PlayerEvent) {
         // run — a SIGKILL, a session ending badly.
         save_session(daemon);
         fetch_artwork(daemon);
+        fetch_lyrics(daemon);
     }
     if let Some(cmd) = daemon.after_apply.take() {
         heal::play_did_nothing(daemon, &cmd);
@@ -690,6 +704,7 @@ fn clear_account_state(daemon: &Daemon) {
     daemon.restart_at.borrow_mut().take();
     daemon.after_apply.take();
     daemon.art_for.borrow_mut().take();
+    *daemon.lyrics.borrow_mut() = (None, None);
     slipmat_core::library_cache::clear();
     slipmat_core::session::clear();
 
@@ -774,6 +789,12 @@ fn answer(
             Some(Event::Snapshot(daemon.model.borrow().snapshot()))
         }
         Request::Snapshot => Some(Event::Snapshot(daemon.model.borrow().snapshot())),
+        Request::Lyrics => {
+            daemon.lyrics_wanted.set(true);
+            fetch_lyrics(daemon);
+            let (track_id, lyrics) = daemon.lyrics.borrow().clone();
+            Some(Event::Lyrics { track_id, lyrics })
+        }
         Request::Stage => Some(Event::Stage(daemon.model.borrow().stage.clone())),
         Request::Queue => {
             let (items, position) = daemon.model.borrow().queue();
@@ -1011,6 +1032,77 @@ fn fetch_artwork(daemon: &Rc<Daemon>) {
             // Cosmetic: a missing cover is not worth telling anyone about.
             Err(err) => tracing::warn!(?err, "artwork not fetched"),
         }
+    });
+}
+
+/// Look up the current track's lyrics, once per track.
+///
+/// Announces the change at once with no lyrics, so a client stops showing the
+/// last song's words the moment the song changes rather than when the next
+/// fetch lands.
+/// How long a lookup that could not reach anyone waits before trying again.
+const LYRICS_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn fetch_lyrics(daemon: &Rc<Daemon>) {
+    if !daemon.lyrics_wanted.get() {
+        return;
+    }
+    let query = daemon.model.borrow().current_item().and_then(|item| {
+        let key = item.catalog_id.clone().or_else(|| item.id.clone())?;
+        (!item.title.is_empty()).then(|| {
+            (
+                key,
+                LyricsQuery {
+                    catalog_id: item.catalog_id.clone(),
+                    title: item.title.clone(),
+                    artist: item.artist.clone(),
+                    album: item.album.clone(),
+                    duration_ms: item.duration_ms,
+                },
+            )
+        })
+    });
+    let key = query.as_ref().map(|(k, _)| k.clone());
+    if key == daemon.lyrics.borrow().0 {
+        return;
+    }
+    let client = daemon.client();
+    // **Wait for the token rather than settle without Apple.** A restored
+    // session asks for the first track's lyrics before the sidecar has handed
+    // over a token, and LRCLIB alone has none for much of a library — so that
+    // track showed "no lyrics" for as long as it played. The key is left unset
+    // so the token's arrival looks it up again.
+    let waiting = client.is_none() && query.as_ref().is_some_and(|(_, q)| q.catalog_id.is_some());
+    *daemon.lyrics.borrow_mut() = (if waiting { None } else { key.clone() }, None);
+    daemon.publish(Event::Lyrics {
+        track_id: key,
+        lyrics: None,
+    });
+    let Some((key, query)) = query.filter(|_| !waiting) else {
+        return;
+    };
+    let daemon = daemon.clone();
+    tokio::task::spawn_local(async move {
+        // **"Could not find out" is not "there are none".** Offline for a
+        // moment, the track would have said "no lyrics" until it ended; it
+        // stays "looking" and asks again a little later instead.
+        let Some(found) = lyrics::fetch(client, query).await else {
+            tokio::time::sleep(LYRICS_RETRY).await;
+            if daemon.lyrics.borrow().0.as_deref() == Some(key.as_str()) {
+                daemon.lyrics.borrow_mut().0 = None;
+                fetch_lyrics(&daemon);
+            }
+            return;
+        };
+        if daemon.lyrics.borrow().0.as_deref() != Some(key.as_str()) {
+            return;
+        }
+        tracing::debug!(lines = found.lines.len(), source = %found.source, "lyrics");
+        daemon.lyrics.borrow_mut().1 = Some(found.clone());
+        daemon.publish(Event::Lyrics {
+            track_id: Some(key),
+            lyrics: Some(found),
+        });
     });
 }
 
@@ -1530,6 +1622,8 @@ mod tests {
             authorization_generation: std::cell::Cell::new(0),
             automatic_refresh: std::cell::Cell::new(None),
             art_for: RefCell::new(None),
+            lyrics: RefCell::new((None, None)),
+            lyrics_wanted: std::cell::Cell::new(false),
             clients: std::cell::Cell::new(0),
             idle: std::cell::Cell::new(false),
             wake: tokio::sync::Notify::new(),
@@ -1998,6 +2092,23 @@ mod tests {
                 "{verb:?} mapped to {sent:?}"
             );
         }
+    }
+
+    #[test]
+    fn lyrics_wait_for_the_token_rather_than_settle_without_apple() {
+        // A restored session asks before the sidecar has handed over a token.
+        // Looking now would ask LRCLIB alone and mark the track as done; it
+        // must stay unmarked so the token's arrival looks it up again.
+        let daemon = daemon();
+        daemon.lyrics_wanted.set(true);
+        daemon.model.borrow_mut().player.now_playing = Some(slipmat_core::player::protocol::Item {
+            catalog_id: Some("1650841512".into()),
+            title: "KICK BACK".into(),
+            ..Default::default()
+        });
+        assert!(daemon.client().is_none(), "the test needs no token");
+        fetch_lyrics(&daemon);
+        assert_eq!(daemon.lyrics.borrow().0, None, "marked as looked up");
     }
 
     #[test]
