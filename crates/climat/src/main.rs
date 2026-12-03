@@ -25,7 +25,8 @@ mod ui;
 
 use anyhow::Result;
 use crossterm::event::{
-    Event as TermEvent, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+    DisableBracketedPaste, EnableBracketedPaste, Event as TermEvent, EventStream, KeyCode,
+    KeyEvent, KeyEventKind, KeyModifiers,
 };
 use crossterm::terminal::{LeaveAlternateScreen, disable_raw_mode};
 use futures::StreamExt;
@@ -147,7 +148,11 @@ fn main() -> Result<()> {
     // Restored whatever happened: a panic that leaves the terminal in raw mode
     // and on the alternate screen leaves the shell unusable.
     let _ = disable_raw_mode();
-    let _ = crossterm::execute!(std::io::stdout(), LeaveAlternateScreen);
+    let _ = crossterm::execute!(
+        std::io::stdout(),
+        DisableBracketedPaste,
+        LeaveAlternateScreen
+    );
     result
 }
 
@@ -158,6 +163,9 @@ async fn run() -> Result<()> {
     // panic hook that gives it back. The teardown in `main` covers the one case
     // it does not: an error returned from here after this line.
     let mut term = ratatui::init();
+    // A paste arrives as one piece of text rather than as keystrokes, so it
+    // cannot fire a key's action — `q` in a clipboard must not quit.
+    crossterm::execute!(std::io::stdout(), EnableBracketedPaste)?;
     // **After `init`, before the key stream.** The reply comes back on stdin as
     // an escape sequence, so raw mode has to be on or it is echoed and
     // line-buffered — and it has to happen before crossterm starts consuming
@@ -238,6 +246,10 @@ async fn run() -> Result<()> {
                     // looked frozen exactly when it was idle.
                     dirty = true;
                 }
+                TermEvent::Paste(text) => {
+                    on_paste(&text, &link, &mut app);
+                    dirty = true;
+                }
                 // A resize invalidates the whole buffer, so it has to redraw
                 // even though nothing about the music changed.
                 TermEvent::Resize(..) => {
@@ -313,6 +325,35 @@ async fn run() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Pasted text goes into the field of the list on screen, opening it if it
+/// was shut. One line only: a newline in a clipboard is not a request to
+/// search.
+fn on_paste(text: &str, link: &link::Link, app: &mut App) {
+    if app.pane != Pane::Browser || app.browser.showing.is_recent() {
+        app.message = Some(Notice::bad(
+            "Paste into a list's search — press 5 or a section first",
+        ));
+        return;
+    }
+    let line: String = text
+        .split(['\n', '\r'])
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    if line.is_empty() {
+        return;
+    }
+    app.browser.typing = true;
+    app.browser.filter_mut().push_str(&line);
+    if !app.browser.showing.is_catalog() {
+        app.browser.reset();
+        app.browse(link);
+    }
 }
 
 /// Returns whether to keep running.
