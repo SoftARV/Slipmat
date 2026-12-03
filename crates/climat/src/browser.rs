@@ -17,15 +17,15 @@ use slipmat_core::entry::Entry;
 use slipmat_core::ipc::{CatalogFilter, View};
 use slipmat_core::sort::SortBy;
 
-use crate::theme::{accent as ACCENT, bright as BRIGHT, dim as DIM, muted as MUTED};
-use crate::ui::fit;
+use crate::theme::{accent as ACCENT, bright as BRIGHT, dim as DIM};
+use crate::ui::{clock, cursor, fit, row_styles, split};
 
 /// The sections, in the order `1`–`4` select them.
 pub const SECTIONS: [(View, &str); 4] = [
-    (View::Songs, "SONGS"),
-    (View::Albums, "ALBUMS"),
-    (View::Artists, "ARTISTS"),
-    (View::Playlists, "PLAYLISTS"),
+    (View::Songs, "Songs"),
+    (View::Albums, "Albums"),
+    (View::Artists, "Artists"),
+    (View::Playlists, "Playlists"),
 ];
 
 /// What the pane is showing: a section of the library, all of Apple Music, or a
@@ -37,6 +37,11 @@ pub enum Showing {
     /// the daemon's own cache.
     Catalog {
         searching: bool,
+    },
+    /// Albums and playlists added lately, in Apple's own order. One request
+    /// to Apple per visit; `loading` until the first answer is in.
+    Recent {
+        loading: bool,
     },
     /// An album, artist or playlist. `header` is `None` until the daemon
     /// answers, so an opening page says whose it is rather than going blank.
@@ -93,17 +98,42 @@ pub struct Browser {
     /// year — so choosing "Recently Added" for albums must not leave songs
     /// claiming to be sorted by a date they do not carry.
     pub sorts: [(SortBy, bool); 4],
-    /// Whether the page on screen was opened from a catalog search, so `esc`
-    /// knows which list to go back to.
-    pub from_catalog: bool,
+    /// Which list the page on screen was opened from, so `esc` goes back
+    /// there rather than to the library.
+    pub opened_from: Origin,
+    /// What Apple last said was added lately — kept, like `found`, because
+    /// `rows` belongs to whatever is on screen.
+    pub recent: Vec<Entry>,
     /// How many matched before the page limit, so a truncated list says so.
     pub total: usize,
     offset: usize,
 }
 
+/// Where a page was opened from.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Origin {
+    #[default]
+    Library,
+    Catalog,
+    Recent,
+}
+
 impl Showing {
     pub fn is_catalog(&self) -> bool {
         matches!(self, Showing::Catalog { .. })
+    }
+
+    pub fn is_recent(&self) -> bool {
+        matches!(self, Showing::Recent { .. })
+    }
+
+    /// Where a page opened from this list would lead back to.
+    pub fn origin(&self) -> Origin {
+        match self {
+            Showing::Catalog { .. } => Origin::Catalog,
+            Showing::Recent { .. } => Origin::Recent,
+            _ => Origin::Library,
+        }
     }
 }
 
@@ -121,7 +151,8 @@ impl Default for Browser {
             more: false,
             paging: false,
             sorts: [(SortBy::Title, false); 4],
-            from_catalog: false,
+            opened_from: Origin::Library,
+            recent: Vec::new(),
             total: 0,
             offset: 0,
         }
@@ -301,160 +332,153 @@ impl Browser {
     }
 }
 
-/// The section tabs, or the opened page's name — one line, either way.
-/// The tab strip, or the opened page's name.
-///
-/// `queue` is the queue's own tab: it is not a section of the library and the
-/// browser knows nothing about it, but it belongs in the same row because it is
-/// one of the places the one pane can be showing.
-pub fn header(browser: &Browser, queue: Option<usize>, width: usize) -> Line<'static> {
-    if let Showing::Page {
-        title,
-        subtitle,
-        loading,
-    } = &browser.showing
-    {
-        let mut spans = vec![Span::styled(
-            title.to_uppercase(),
-            Style::from(MUTED()).add_modifier(Modifier::BOLD),
-        )];
-        if !subtitle.is_empty() {
-            spans.push(Span::styled(format!("   {subtitle}"), Style::from(DIM())));
-        }
-        if *loading {
-            spans.push(Span::styled("   opening…", Style::from(DIM())));
-        }
-        return Line::from(spans);
-    }
+/// What the content area is called, and what it says about itself.
+pub struct Heading {
+    /// Set large at the top: the section, the page, or the queue.
+    pub title: String,
+    /// The line under it, for a page: whose it is.
+    pub subtitle: Option<String>,
+    /// Pushed to the far end: how many, and in what order.
+    pub meta: String,
+    /// Whether `esc` leads back somewhere, which the title says with a `‹`.
+    pub back: bool,
+}
 
-    let showing_queue = queue.is_some();
-    let catalog = browser.showing.is_catalog();
-    let mut spans = Vec::new();
-    for (view, name) in SECTIONS {
-        let on = !showing_queue && !catalog && view == browser.view;
-        spans.push(tab(name, on));
-        spans.push(Span::raw("   "));
+/// The heading over the list. `queue` is the queue's length when the pane is
+/// showing it: the browser knows nothing about the queue, but the queue lives
+/// in the same place on screen.
+pub fn heading(browser: &Browser, queue: Option<usize>) -> Heading {
+    if let Some(n) = queue {
+        return Heading {
+            title: "Queue".into(),
+            subtitle: None,
+            meta: format!("{n} {}", if n == 1 { "track" } else { "tracks" }),
+            back: false,
+        };
     }
-    // The fifth is not a section of anything — it is the rest of Apple Music,
-    // and it is empty until asked.
-    spans.push(tab("APPLE MUSIC", !showing_queue && catalog));
-    spans.push(Span::raw("   "));
-    spans.push(tab("QUEUE", showing_queue));
-
-    // **The rule runs to the far end of every tab, and carries whatever that
-    // tab has to say about itself.** At the end of the tabs these read as one
-    // more tab; pushed right and ruled off, they read as what the list *is*
-    // rather than somewhere to go.
-    let right = if showing_queue {
-        queue.map(|n| format!("[{n}]"))
-    } else if catalog {
+    let count = browser.total.max(browser.rows.len());
+    match &browser.showing {
+        Showing::Page {
+            title,
+            subtitle,
+            loading,
+        } => Heading {
+            title: title.clone(),
+            subtitle: Some(if *loading {
+                "opening…".to_string()
+            } else {
+                subtitle.clone()
+            })
+            .filter(|s| !s.is_empty()),
+            meta: if *loading {
+                String::new()
+            } else {
+                count.to_string()
+            },
+            back: true,
+        },
         // What Apple was asked for. A catalog list has no order of ours — it
         // comes back in Apple's — but which *kinds* it holds is a choice, and
         // the same place is where a choice belongs.
-        Some(format!("[{}]", browser.kinds.label()))
-    } else {
-        let (by, reversed) = browser.sort();
-        let arrow = if reversed != by.descends_by_default() {
-            "↑"
-        } else {
-            "↓"
-        };
-        Some(format!("[{arrow} {}]", by.label().to_lowercase()))
-    };
-
-    let tail = right.unwrap_or_default();
-    let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
-    // A space either side of the rule, and never less than one dash — on a
-    // window too narrow for both, the value still wins its place.
-    let rule = width.saturating_sub(used + tail.chars().count() + 2).max(1);
-    spans.push(Span::styled(
-        format!(" {} ", "─".repeat(rule)),
-        Style::from(DIM()),
-    ));
-    if !tail.is_empty() {
-        spans.push(Span::styled(tail, Style::from(MUTED())));
+        Showing::Catalog { searching } => Heading {
+            title: "Apple Music".into(),
+            subtitle: None,
+            meta: if *searching {
+                "searching…".to_string()
+            } else {
+                browser.kinds.label().to_string()
+            },
+            back: false,
+        },
+        Showing::Recent { loading } => Heading {
+            title: "Recently Added".into(),
+            subtitle: None,
+            meta: if *loading {
+                "asking Apple…".to_string()
+            } else {
+                count.to_string()
+            },
+            back: false,
+        },
+        Showing::Library => {
+            let (by, reversed) = browser.sort();
+            let arrow = if reversed != by.descends_by_default() {
+                "↑"
+            } else {
+                "↓"
+            };
+            let name = SECTIONS
+                .iter()
+                .find(|(v, _)| *v == browser.view)
+                .map_or("Library", |(_, n)| n);
+            Heading {
+                title: name.to_string(),
+                subtitle: None,
+                meta: format!("{count}  ·  {} {arrow}", by.label().to_lowercase()),
+                back: false,
+            }
+        }
     }
-
-    Line::from(spans)
 }
 
-fn tab(name: &str, on: bool) -> Span<'static> {
-    Span::styled(
-        if on {
-            name.to_string()
-        } else {
-            name.to_lowercase()
-        },
-        if on {
-            Style::from(ACCENT()).add_modifier(Modifier::BOLD)
-        } else {
-            Style::from(DIM())
-        },
-    )
-}
-
-/// How many rows the search box takes, or none when it is not showing.
+/// How many rows the search line takes, or none when it is not showing.
 pub fn search_height(browser: &Browser) -> u16 {
     if browser.typing || !browser.filter().is_empty() {
-        3
+        1
     } else {
         0
     }
 }
 
-/// The search box: a field the width of the window, under the tabs.
+/// The search line: what is typed, after a word that says where it goes.
 ///
-/// **A box rather than a word on the strip.** `/odesza` tucked among the tabs
-/// read as one more label; a bordered field reads as somewhere text goes, and
-/// its own border can say what typing there will do — the two are different
-/// questions and the answer changes with the tab.
-pub fn search_box(browser: &Browser, width: usize) -> Vec<Line<'static>> {
+/// **The word changes with the tab** because typing does two different things:
+/// over the library the list narrows as you type, over Apple Music nothing
+/// happens until Enter. Same field, different promise, so it says which.
+pub fn search_line(browser: &Browser, width: usize) -> Line<'static> {
     let label = if browser.showing.is_catalog() {
-        " search Apple Music "
+        "search  "
     } else {
-        " filter the library "
+        "filter  "
     };
-    let inner = width.saturating_sub(2);
-    let lead = 2usize;
-    let rule = inner.saturating_sub(lead + label.chars().count());
-
-    let top = Line::from(vec![
-        Span::styled(
-            format!("┌{}", "─".repeat(lead.min(inner))),
-            Style::from(DIM()),
-        ),
-        Span::styled(label, Style::from(MUTED())),
-        Span::styled(format!("{}┐", "─".repeat(rule)), Style::from(DIM())),
-    ]);
-
-    // **The cursor follows the text, so the text cannot be padded first.**
-    // `fit` pads to a width, which put the block at the far right of the field
-    // as though the caret were parked at the end of an empty line.
-    //
-    // The row is `│ ` + text + caret + padding + `│`, so text and padding
-    // together are `width - 4`.
-    let room = width.saturating_sub(4);
+    // The caret follows the text, so the text is never padded before it.
+    let room = width.saturating_sub(label.len() + 1);
     let typed: String = browser.filter().chars().take(room).collect();
-    let pad = room - typed.chars().count();
-    let middle = vec![
-        Span::styled("│ ", Style::from(DIM())),
+    Line::from(vec![
+        Span::styled(label, Style::from(ACCENT()).add_modifier(Modifier::BOLD)),
         Span::styled(typed, Style::from(BRIGHT())),
-        Span::styled(
-            if browser.typing { "▌" } else { " " },
-            Style::from(ACCENT()),
-        ),
-        Span::raw(" ".repeat(pad)),
-        Span::styled("│", Style::from(DIM())),
-    ];
+        Span::styled(if browser.typing { "▏" } else { "" }, Style::from(ACCENT())),
+    ])
+}
 
-    vec![
-        top,
-        Line::from(middle),
-        Line::from(Span::styled(
-            format!("└{}┘", "─".repeat(inner)),
-            Style::from(DIM()),
-        )),
-    ]
+/// Column names over a list of songs, set where `row` sets the fields. None
+/// for a list of anything else, whose rows have no columns to name.
+pub fn column_header(browser: &Browser, width: usize) -> Option<Line<'static>> {
+    let songs =
+        !browser.rows.is_empty() && browser.rows.iter().all(|e| matches!(e, Entry::Song(_)));
+    songs.then(|| {
+        let cols = split(width.saturating_sub(1 + TIME), &[5, 3, 3]);
+        header_line(&[
+            (" ", 1),
+            (" TITLE", cols[0]),
+            ("ARTIST", cols[1]),
+            ("ALBUM", cols[2]),
+        ])
+    })
+}
+
+/// The time column, right-aligned with a cell of air after it.
+pub const TIME: usize = 7;
+
+/// A row of column names, ending in the time column's.
+pub fn header_line(cols: &[(&str, usize)]) -> Line<'static> {
+    let style = Style::from(DIM()).add_modifier(Modifier::BOLD);
+    let mut spans: Vec<Span> = cols
+        .iter()
+        .map(|(name, w)| Span::styled(fit(name, *w), style))
+        .collect();
+    spans.push(Span::styled(format!("{:>6} ", "TIME"), style));
+    Line::from(spans)
 }
 
 pub fn render(frame: &mut Frame, area: Rect, browser: &mut Browser) {
@@ -469,6 +493,8 @@ pub fn render(frame: &mut Frame, area: Rect, browser: &mut Browser) {
                 "Press / to search Apple Music"
             }
             Showing::Catalog { .. } => "Nothing on Apple Music matches",
+            Showing::Recent { loading: true } => "Asking Apple…",
+            Showing::Recent { .. } => "Nothing added lately",
             _ if !browser.filter().is_empty() => "Nothing matches",
             _ => "Nothing here",
         };
@@ -482,41 +508,58 @@ pub fn render(frame: &mut Frame, area: Rect, browser: &mut Browser) {
     let height = area.height as usize;
     browser.scroll(height);
     let width = area.width as usize;
+    let recent = browser.showing.is_recent();
     let rows: Vec<Line> = browser
         .rows
         .iter()
         .enumerate()
         .skip(browser.offset)
         .take(height)
-        .map(|(i, entry)| row(entry, i == browser.cursor, width))
+        .map(|(i, entry)| row(entry, i == browser.cursor, recent, width))
         .collect();
     frame.render_widget(Paragraph::new(rows), area);
 }
 
-fn row(entry: &Entry, selected: bool, width: usize) -> Line<'static> {
-    // A marker for the rows that lead somewhere, so "press Enter" means two
-    // different things visibly rather than by memory.
-    let lead = if entry.opens_a_page() { "▸ " } else { "  " };
+/// When something was added, as few characters as say it.
+fn age(days: i64) -> String {
+    match days {
+        ..=0 => "today".into(),
+        1 => "yesterday".into(),
+        2..=13 => format!("{days}d ago"),
+        14..=59 => format!("{}w ago", days / 7),
+        60..=729 => format!("{}mo ago", days / 30),
+        _ => format!("{}y ago", days / 365),
+    }
+}
 
-    let subtitle = entry.subtitle();
-    let sub_room = if width > 40 { width / 3 } else { 0 };
-    let title_room = width.saturating_sub(lead.len() + sub_room + 1);
+/// `recent` swaps the `›` at a row's end for when it was added: on that
+/// list, when is the reason the row is there.
+fn row(entry: &Entry, selected: bool, recent: bool, width: usize) -> Line<'static> {
+    let (strong, quiet, faint) = row_styles(selected, false);
+    let mut spans = vec![cursor(selected)];
 
-    let (title, quiet) = if selected {
-        (
-            Style::from(BRIGHT()).add_modifier(Modifier::REVERSED),
-            Style::from(MUTED()).add_modifier(Modifier::REVERSED),
-        )
+    if let Entry::Song(t) = entry {
+        // A song is a record with fields, so it is drawn as one: columns that
+        // line up down the page, the time flush right.
+        let time = format!("{:>6}", clock(t.duration_ms));
+        let cols = split(width.saturating_sub(1 + TIME), &[5, 3, 3]);
+        spans.push(Span::styled(fit(&format!(" {}", t.title), cols[0]), strong));
+        spans.push(Span::styled(fit(&t.artist, cols[1]), quiet));
+        spans.push(Span::styled(fit(&t.album, cols[2]), faint));
+        spans.push(Span::styled(format!("{time} "), faint));
     } else {
-        (Style::from(BRIGHT()), Style::from(MUTED()))
-    };
-
-    let mut spans = vec![
-        Span::styled(lead, quiet),
-        Span::styled(fit(entry.title(), title_room), title),
-    ];
-    if sub_room > 0 {
-        spans.push(Span::styled(fit(&subtitle, sub_room), quiet));
+        // Everything else opens a page, and says so at the far end.
+        let end = match entry.days_since_added().filter(|_| recent) {
+            Some(days) => format!("{:>10} ", age(days)),
+            None => " › ".to_string(),
+        };
+        let cols = split(width.saturating_sub(end.chars().count()), &[5, 6]);
+        spans.push(Span::styled(
+            fit(&format!(" {}", entry.title()), cols[0]),
+            strong,
+        ));
+        spans.push(Span::styled(fit(&entry.subtitle(), cols[1]), quiet));
+        spans.push(Span::styled(end, faint));
     }
     Line::from(spans)
 }
@@ -577,6 +620,15 @@ mod tests {
     }
 
     #[test]
+    fn ages_read_short() {
+        assert_eq!(age(0), "today");
+        assert_eq!(age(1), "yesterday");
+        assert_eq!(age(5), "5d ago");
+        assert_eq!(age(21), "3w ago");
+        assert_eq!(age(400), "13mo ago");
+    }
+
+    #[test]
     fn a_shorter_list_cannot_strand_the_cursor() {
         let mut b = Browser::default();
         b.replace((0..10).map(|_| song(Some("c"))).collect(), 10);
@@ -618,7 +670,7 @@ mod tests {
         b.typing = true;
         b.more = true;
         b.paging = true;
-        b.from_catalog = true;
+        b.opened_from = Origin::Catalog;
         b.total = 1;
         b.offset = 1;
 
@@ -635,7 +687,7 @@ mod tests {
         assert!(!b.typing);
         assert!(!b.more);
         assert!(!b.paging);
-        assert!(!b.from_catalog);
+        assert_eq!(b.opened_from, Origin::Library);
         assert_eq!(b.total, 0);
         assert_eq!(b.offset, 0);
     }

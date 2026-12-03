@@ -10,10 +10,14 @@
 //! as borrowed.
 //!
 //! So the background is asked for, once, and the greys are mixed from it toward
-//! the foreground. The accent stays Apple Music's red — that is the identity,
-//! and it is what should sit *on* the theme rather than dissolve into it. The
-//! spectrum's green-to-orange ramp is fixed for the same reason, and lives with
-//! the drawing rather than here.
+//! the foreground. The accent is the one colour that is not mixed from the
+//! ground: it is taken from the cover that is playing (see core's `accent`),
+//! made legible against this ground, and falls back to Apple Music's red when
+//! the cover has no colour to give.
+//!
+//! **Flat.** Every colour here is a solid fill: no ramps, no fades. Emphasis is
+//! weight, brightness, or a band of `surface` behind the text — never a blend
+//! between two colours.
 
 use std::io::{Read, Write};
 use std::sync::OnceLock;
@@ -33,21 +37,58 @@ const ASSUMED_BG: Color = Color::Rgb(0x14, 0x12, 0x13);
 
 pub struct Palette {
     pub accent: Color,
+    /// The terminal's own background, which the cover's accent is made
+    /// legible against.
+    pub ground: Color,
+    /// The sidebar and the player: one flat step off the ground, so the screen
+    /// divides into regions by fill alone, without a single rule drawn.
+    pub panel: Color,
+    /// A solid band one step further: the selected row.
+    pub surface: Color,
     pub bright: Color,
     pub muted: Color,
+    /// Between muted and dim: the lyric line that comes next, one step quieter
+    /// than the unsung half of the current one.
+    pub soft: Color,
     pub dim: Color,
 }
 
 static PALETTE: OnceLock<Palette> = OnceLock::new();
 
+thread_local! {
+    /// The cover's colour, once worked out; `None` keeps the palette's red.
+    static COVER: std::cell::Cell<Option<Color>> = const { std::cell::Cell::new(None) };
+}
+
 pub fn accent() -> Color {
-    palette().accent
+    COVER.with(|c| c.get()).unwrap_or(palette().accent)
+}
+
+pub fn set_accent(colour: Option<[u8; 3]>) {
+    COVER.with(|c| c.set(colour.map(|[r, g, b]| Color::Rgb(r, g, b))));
+}
+
+/// The ground as bytes, for core to make the accent legible against.
+pub fn ground_rgb() -> [u8; 3] {
+    match palette().ground {
+        Color::Rgb(r, g, b) => [r, g, b],
+        _ => [0x14, 0x12, 0x13],
+    }
+}
+pub fn panel() -> Color {
+    palette().panel
+}
+pub fn surface() -> Color {
+    palette().surface
 }
 pub fn bright() -> Color {
     palette().bright
 }
 pub fn muted() -> Color {
     palette().muted
+}
+pub fn soft() -> Color {
+    palette().soft
 }
 pub fn dim() -> Color {
     palette().dim
@@ -77,8 +118,12 @@ fn build(bg: Color) -> Palette {
     };
     Palette {
         accent: APPLE_RED,
+        ground: bg,
+        panel: mix(bg, fg, 0.055),
+        surface: mix(bg, fg, 0.13),
         bright: mix(bg, fg, 0.95),
         muted: mix(bg, fg, 0.62),
+        soft: mix(bg, fg, 0.46),
         dim: mix(bg, fg, 0.34),
     }
 }

@@ -102,5 +102,7 @@ pub async fn connect() -> anyhow::Result<(Link, mpsc::UnboundedReceiver<Incoming
     link.send(Request::Stage);
     link.send(Request::Snapshot);
     link.send(Request::Queue);
+    link.send(Request::Lyrics);
+    link.send(Request::Account);
     Ok((link, in_rx))
 }

@@ -14,7 +14,9 @@
 //! is Widevine, not a shortcut, and it is why this cannot run over plain SSH.
 
 mod browser;
+mod cover;
 mod link;
+mod lyrics;
 mod queue;
 mod spectrum;
 mod theme;
@@ -85,9 +87,14 @@ impl Notice {
 
 struct App {
     snap: Snapshot,
+    /// Where the track is between reports; `snap.position_ms` is read from it.
+    clock: slipmat_core::clock::Clock,
+    /// The cover the accent was last taken from.
+    accent_for: Option<String>,
     stage: Stage,
     browser: browser::Browser,
     queue: queue::Queue,
+    lyrics: lyrics::LyricsView,
     pane: Pane,
     /// The last thing worth saying, and when — so it fades rather than sitting
     /// there accusing a key that was pressed a minute ago.
@@ -95,6 +102,10 @@ struct App {
     refreshing_library: bool,
     /// Set by `q`. `_` leaves without it, and the daemon keeps playing.
     quit_daemon: bool,
+    /// The daemon announced it is leaving on purpose, so this client does too.
+    daemon_left: bool,
+    account: Option<slipmat_core::ipc::Account>,
+    confirm_sign_out: bool,
     /// The visualiser's last frame. All zeroes when there is nothing to hear,
     /// or when there was no audio server to listen to in the first place.
     bars: [f32; spectrum::BANDS],
@@ -104,13 +115,19 @@ impl Default for App {
     fn default() -> Self {
         Self {
             snap: Snapshot::default(),
+            clock: slipmat_core::clock::Clock::default(),
+            accent_for: None,
             stage: Stage::default(),
             browser: browser::Browser::default(),
             queue: queue::Queue::default(),
+            lyrics: lyrics::LyricsView::default(),
             pane: Pane::default(),
             message: None,
             refreshing_library: false,
             quit_daemon: false,
+            daemon_left: false,
+            account: None,
+            confirm_sign_out: false,
             // `#[derive(Default)]` stops at arrays of 32.
             bars: [0.0; spectrum::BANDS],
         }
@@ -170,10 +187,15 @@ async fn run() -> Result<()> {
                         stage: &app.stage,
                         pane: app.pane,
                         typing: app.browser.typing,
-                        catalog: app.browser.showing.is_catalog() || app.browser.from_catalog,
+                        catalog: app.browser.showing.is_catalog()
+                            || app.browser.opened_from == browser::Origin::Catalog,
+                        recent: app.browser.showing.is_recent(),
                         bars: &app.bars,
                         browser: &mut app.browser,
                         queue: &mut app.queue,
+                        lyrics: &mut app.lyrics,
+                        account: app.account.as_ref(),
+                        confirm_sign_out: app.confirm_sign_out,
                         message: app
                             .message
                             .as_ref()
@@ -185,6 +207,9 @@ async fn run() -> Result<()> {
                     },
                 )
             })?;
+            // The cover goes on after the cells it sits over, so a frame
+            // never paints its blank cells on top of a picture just placed.
+            cover::sync(&mut std::io::stdout())?;
             dirty = false;
             last_draw = std::time::Instant::now();
         }
@@ -208,15 +233,22 @@ async fn run() -> Result<()> {
                 }
                 // A resize invalidates the whole buffer, so it has to redraw
                 // even though nothing about the music changed.
-                TermEvent::Resize(..) => dirty = true,
+                TermEvent::Resize(..) => {
+                    cover::invalidate();
+                    dirty = true;
+                }
                 _ => {}
             },
             Some(message) = events.recv() => match message {
                 link::Incoming::Event(event) => {
                     app.on_event(*event, &link);
+                    if app.daemon_left {
+                        break;
+                    }
                     dirty = true;
                 }
                 link::Incoming::Lost(why) => {
+                    cover::clear(&mut std::io::stdout());
                     ratatui::restore();
                     eprintln!("climat: lost the daemon — {why}");
                     return Ok(());
@@ -250,17 +282,14 @@ async fn run() -> Result<()> {
                     dirty = true;
                 }
                 if app.snap.playing {
-                    app.snap.position_ms = app
-                        .snap
-                        .position_ms
-                        .saturating_add(FRAME_MS)
-                        .min(app.snap.duration_ms.max(app.snap.position_ms));
+                    app.advance();
                     dirty = true;
                 }
             }
         }
     }
 
+    cover::clear(&mut std::io::stdout());
     ratatui::restore();
     if app.quit_daemon {
         // **Asked for, then waited on.** The daemon saves the session before it
@@ -346,6 +375,22 @@ fn on_key(key: KeyEvent, link: &link::Link, app: &mut App) -> bool {
         // The queue's own tab, numbered like the rest. It does not get a hint
         // of its own — `1-6` already says it, and saying it twice is noise.
         KeyCode::Char('6') => app.pane = Pane::Queue,
+        // `y` for lyrics, because `l` already queues last. `7` keeps the
+        // numbered places in step with the sidebar.
+        KeyCode::Char('7') | KeyCode::Char('y') => app.pane = Pane::Lyrics,
+        KeyCode::Char('8') | KeyCode::Char('a') => app.show_account(link),
+        // Twice: once to arm it, once to mean it.
+        KeyCode::Char('x') if app.pane == Pane::Account => {
+            if app.confirm_sign_out {
+                app.confirm_sign_out = false;
+                link.send(Request::SignOut);
+            } else {
+                app.confirm_sign_out = true;
+            }
+        }
+        KeyCode::Esc if app.confirm_sign_out => app.confirm_sign_out = false,
+        // Above the sections in the sidebar, so the key before theirs.
+        KeyCode::Char('0') => app.show_recent(link),
         KeyCode::Char(d @ '1'..='4') => {
             // Selecting a section is also a request to look at it, so it takes
             // focus — otherwise the arrows would still be driving the queue.
@@ -353,6 +398,9 @@ fn on_key(key: KeyEvent, link: &link::Link, app: &mut App) -> bool {
             app.pane = Pane::Browser;
             app.show_library(view, link);
         }
+        // Recently Added is Apple's list in Apple's order: nothing to filter
+        // or sort, and a key that seemed to do either would be lying.
+        KeyCode::Char('/' | 'o' | 'O') if app.browser.showing.is_recent() => {}
         KeyCode::Char('/') if app.pane == Pane::Browser => app.browser.typing = true,
         // Out of a page, then out of a filter — the order they were entered.
         KeyCode::Esc => app.back(link),
@@ -499,7 +547,26 @@ impl App {
         self.browse(link);
     }
 
-    /// Open the catalog pane. Nothing is fetched — it waits to be asked.
+    /// Recently Added: what is already known shows at once, and Apple is
+    /// asked again, since the point of the list is what changed.
+    fn show_recent(&mut self, link: &link::Link) {
+        self.pane = Pane::Browser;
+        self.confirm_sign_out = false;
+        self.browser.typing = false;
+        self.browser.showing = Showing::Recent {
+            loading: self.browser.recent.is_empty(),
+        };
+        self.restore_recent();
+        link.send(Request::RecentlyAdded);
+    }
+
+    fn restore_recent(&mut self) {
+        let rows = self.browser.recent.clone();
+        let total = rows.len();
+        self.browser.replace(rows, total);
+        self.browser.reset();
+    }
+
     /// Open the catalog pane. Nothing is fetched — it waits to be asked.
     ///
     /// **What was already asked stays.** The catalog's text is not a filter but
@@ -552,6 +619,8 @@ impl App {
         match self.pane {
             Pane::Browser => self.browser.move_cursor(delta),
             Pane::Queue => self.queue.move_cursor(delta),
+            Pane::Lyrics => self.lyrics.scroll_by(delta),
+            Pane::Account => {}
         }
     }
 
@@ -566,26 +635,36 @@ impl App {
         }
     }
 
-    /// Walk the tab strip. Six places: four library sections, Apple Music, the
-    /// queue.
+    /// Walk the places, in the sidebar's order: Recently Added, four library
+    /// sections, Apple Music, the queue, the lyrics and the account.
     fn tab(&mut self, step: isize, link: &link::Link) {
-        let here = if self.pane == Pane::Queue {
-            5
+        let here = if self.pane == Pane::Account {
+            8
+        } else if self.pane == Pane::Lyrics {
+            7
+        } else if self.pane == Pane::Queue {
+            6
         } else if self.browser.showing.is_catalog() {
-            4
+            5
+        } else if self.browser.showing.is_recent() {
+            0
         } else {
-            SECTIONS
+            1 + SECTIONS
                 .iter()
                 .position(|(v, _)| *v == self.browser.view)
-                .unwrap_or(0) as isize as usize
+                .unwrap_or(0)
         };
-        let next = (here as isize + step).rem_euclid(6) as usize;
+        let next = (here as isize + step).rem_euclid(9) as usize;
         self.pane = Pane::Browser;
+        self.confirm_sign_out = false;
         match next {
-            5 => self.pane = Pane::Queue,
-            4 => self.show_catalog(),
+            8 => self.show_account(link),
+            7 => self.pane = Pane::Lyrics,
+            6 => self.pane = Pane::Queue,
+            5 => self.show_catalog(),
+            0 => self.show_recent(link),
             n => {
-                let (view, _) = SECTIONS[n];
+                let (view, _) = SECTIONS[n - 1];
                 self.show_library(view, link);
             }
         }
@@ -599,14 +678,23 @@ impl App {
         self.tab(-1, link);
     }
 
+    fn show_account(&mut self, link: &link::Link) {
+        self.pane = Pane::Account;
+        self.confirm_sign_out = false;
+        link.send(Request::Account);
+    }
+
     /// Enter: play the selected row, or open the page it leads to.
     fn activate(&mut self, link: &link::Link) {
+        if matches!(self.pane, Pane::Lyrics | Pane::Account) {
+            return;
+        }
         if self.pane == Pane::Queue {
             return link.send(Request::JumpTo {
                 index: self.queue.cursor,
             });
         }
-        let came_from_catalog = self.browser.showing.is_catalog();
+        let origin = self.browser.showing.origin();
         let Some(entry) = self.browser.selected() else {
             return;
         };
@@ -618,7 +706,7 @@ impl App {
                 subtitle: entry.subtitle(),
                 loading: true,
             };
-            self.browser.from_catalog = came_from_catalog;
+            self.browser.opened_from = origin;
             self.browser.rows.clear();
             self.browser.reset();
             return link.send(Request::Open { kind, id });
@@ -674,15 +762,22 @@ impl App {
             // library instead loses the results and the question that found it.
             // The catalog keeps its own answers, so this costs nothing — it
             // used to ask Apple the same question a second time.
-            if self.browser.from_catalog {
-                self.browser.from_catalog = false;
-                self.browser.showing = browser::Showing::Catalog { searching: false };
-                self.browser.restore_found();
-                self.browser.reset();
-                return;
+            match std::mem::take(&mut self.browser.opened_from) {
+                browser::Origin::Catalog => {
+                    self.browser.showing = browser::Showing::Catalog { searching: false };
+                    self.browser.restore_found();
+                    self.browser.reset();
+                }
+                browser::Origin::Recent => {
+                    self.browser.showing = Showing::Recent { loading: false };
+                    self.restore_recent();
+                }
+                browser::Origin::Library => {
+                    let view = self.browser.view;
+                    self.show_library(view, link);
+                }
             }
-            let view = self.browser.view;
-            return self.show_library(view, link);
+            return;
         }
         if !self.browser.filter().is_empty() {
             self.browser.filter_mut().clear();
@@ -737,6 +832,15 @@ fn seek(link: &link::Link, app: &App, delta: i64) {
 }
 
 impl App {
+    /// Carry the position forward to now, never past the end of the track.
+    fn advance(&mut self) {
+        let now = self.clock.now();
+        self.snap.position_ms = match self.snap.duration_ms {
+            0 => now,
+            length => now.min(length),
+        };
+    }
+
     fn clear_account_state(&mut self) {
         self.snap = Snapshot {
             volume: self.snap.volume,
@@ -751,14 +855,49 @@ impl App {
     }
 
     fn on_event(&mut self, event: Event, link: &link::Link) {
+        // Signing in or out, and a library that changed, change what the
+        // account page says. Asked after the event's own work, so a library
+        // reload goes out first.
+        let account_moved = matches!(event, Event::Stage(_) | Event::LibraryChanged);
+        self.handle(event, link);
+        if account_moved {
+            link.send(Request::Account);
+        }
+    }
+
+    fn handle(&mut self, event: Event, link: &link::Link) {
         match event {
+            Event::Lyrics { track_id, lyrics } => self.lyrics.adopt(track_id, lyrics),
+            Event::Quitting => self.daemon_left = true,
+            Event::Account(account) => self.account = Some(account),
+            Event::Recent { entries } => {
+                self.browser.recent = entries;
+                if self.browser.showing.is_recent() {
+                    let at = self.browser.cursor;
+                    self.browser.showing = Showing::Recent { loading: false };
+                    self.restore_recent();
+                    self.browser.cursor = at.min(self.browser.rows.len().saturating_sub(1));
+                }
+            }
+            // Not a window: the tray raises windows, and a terminal is not one.
+            Event::Raise => {}
             Event::Snapshot(snap) => {
                 // Stopping clears the bars at once rather than leaving the
                 // last frame to decay over whatever the machine plays next.
                 if !snap.playing {
                     self.bars = [0.0; spectrum::BANDS];
                 }
+                let now = self.clock.adopt(&snap);
+                // Once per cover: a few milliseconds of decoding, on a track
+                // change and never on a position tick.
+                if snap.art_path != self.accent_for {
+                    self.accent_for = snap.art_path.clone();
+                    theme::set_accent(snap.art_path.as_deref().and_then(|p| {
+                        slipmat_core::accent::from_cover(p.as_ref(), theme::ground_rgb())
+                    }));
+                }
                 self.snap = snap;
+                self.snap.position_ms = now;
             }
             Event::Queue { items, position } => self.queue.replace(items, position),
             Event::Stage(stage) => {
@@ -768,9 +907,9 @@ impl App {
                 self.stage = stage;
             }
             Event::Rows { entries, total, .. } => {
-                // Ignored while the catalog is showing: a stale library answer
-                // must not overwrite the results somebody asked Apple for.
-                if !self.browser.showing.is_catalog() {
+                // Only over a library section: a stale library answer must not
+                // overwrite Apple's results, its recent list, or a page.
+                if matches!(self.browser.showing, Showing::Library) {
                     self.browser.replace(entries, total);
                 }
             }
@@ -826,9 +965,17 @@ impl App {
             }
             // The daemon refuses things — removing the track it is playing is
             // the one that will be hit most. Saying so is rule 4's job.
-            Event::Error { detail } => self.message = Some(Notice::bad(detail)),
-            // Lyrics, the account, recently added and the tray: not drawn here yet.
-            _ => {}
+            Event::Error { detail } => {
+                // A recent list that will not come stops saying it is coming.
+                if let Showing::Recent { loading: true } = self.browser.showing {
+                    self.browser.showing = Showing::Recent { loading: false };
+                }
+                self.message = Some(Notice::bad(if detail.starts_with("unreadable request") {
+                    "The running slipmatd is older than climat; restart it".to_string()
+                } else {
+                    detail
+                }));
+            }
         }
     }
 }
@@ -1041,5 +1188,36 @@ mod tests {
             start + SPECTRUM_FRAME - std::time::Duration::from_nanos(1)
         ));
         assert!(spectrum_redraw_due(&mut last, start + SPECTRUM_FRAME));
+    }
+
+    #[test]
+    fn signing_out_takes_two_presses_and_esc_disarms_it() {
+        // Getting back in means Apple's login window and its two-factor
+        // prompt, so one stray key must not sign anybody out.
+        let (link, mut requests) = link::Link::channel();
+        let mut app = App {
+            stage: Stage::Ready,
+            pane: Pane::Account,
+            ..Default::default()
+        };
+        let x = || KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
+
+        on_key(x(), &link, &mut app);
+        assert!(app.confirm_sign_out);
+        assert!(
+            requests.try_recv().is_err(),
+            "signed out on the first press"
+        );
+
+        on_key(
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            &link,
+            &mut app,
+        );
+        assert!(!app.confirm_sign_out);
+
+        on_key(x(), &link, &mut app);
+        on_key(x(), &link, &mut app);
+        assert!(matches!(requests.try_recv(), Ok(Request::SignOut)));
     }
 }

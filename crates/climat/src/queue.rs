@@ -10,16 +10,14 @@
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use slipmat_core::ipc::QueueItem;
 
-use crate::theme::{accent as ACCENT, bright as BRIGHT, dim as DIM, muted as MUTED};
-use crate::ui::{clock, fit};
-
-/// How wide the artist column is, when there is room for one at all.
-const ARTIST: usize = 22;
+use crate::browser::{TIME, header_line};
+use crate::theme::dim as DIM;
+use crate::ui::{clock, cursor, fit, row_styles, split};
 
 pub struct Queue {
     pub items: Vec<QueueItem>,
@@ -132,50 +130,47 @@ pub fn render(frame: &mut Frame, area: Rect, queue: &mut Queue) {
     frame.render_widget(Paragraph::new(rows), area);
 }
 
+/// The number column: a cursor cell, then the track's place or `▶`.
+const NUMBER: usize = 6;
+
+fn columns(width: usize) -> Vec<usize> {
+    split(width.saturating_sub(1 + NUMBER + TIME), &[5, 3, 3])
+}
+
+/// Column names over the queue, set where `row` sets the fields.
+pub fn column_header(width: usize) -> Line<'static> {
+    let cols = columns(width);
+    header_line(&[
+        (" ", 1),
+        ("   #", NUMBER),
+        ("TITLE", cols[0]),
+        ("ARTIST", cols[1]),
+        ("ALBUM", cols[2]),
+    ])
+}
+
 fn row(index: usize, item: &QueueItem, queue: &Queue, width: usize) -> Line<'static> {
     let playing = index == queue.position;
     let selected = index == queue.cursor;
+    let (strong, quiet, faint) = row_styles(selected, playing);
 
-    // The marker column carries "this is playing" so the row still says so in a
-    // terminal with no colour, and so it survives the cursor's own highlight.
-    let marker = if playing { "▸" } else { " " };
-    let number = format!("{marker} {:>3}  ", index + 1);
-
-    let time = clock(item.duration_ms);
-    // Everything that is not the title has a fixed width, so the title is what
-    // gives way when the window is narrow.
-    let fixed = number.chars().count() + time.chars().count() + 2;
-    let artist_room = if width > fixed + 24 { ARTIST } else { 0 };
-    let title_room = width.saturating_sub(fixed + artist_room);
-
-    let base = if playing {
-        Style::from(ACCENT())
+    // The number column carries "this is playing" as a glyph, so the row still
+    // says so in a terminal with no colour.
+    let number = if playing {
+        "   ▶  ".to_string()
     } else {
-        Style::from(BRIGHT())
+        format!("{:>4}  ", index + 1)
     };
-    let quiet = if playing {
-        Style::from(ACCENT())
-    } else {
-        Style::from(MUTED())
-    };
-    let (base, quiet) = if selected {
-        (
-            base.add_modifier(Modifier::REVERSED),
-            quiet.add_modifier(Modifier::REVERSED),
-        )
-    } else {
-        (base, quiet)
-    };
-
-    let mut spans = vec![
-        Span::styled(number, quiet),
-        Span::styled(fit(&item.title, title_room), base),
-    ];
-    if artist_room > 0 {
-        spans.push(Span::styled(fit(&item.artist, artist_room), quiet));
-    }
-    spans.push(Span::styled(format!("{time:>5} "), quiet));
-    Line::from(spans)
+    let time = format!("{:>6}", clock(item.duration_ms));
+    let cols = columns(width);
+    Line::from(vec![
+        cursor(selected),
+        Span::styled(number, if playing { strong } else { faint }),
+        Span::styled(fit(&item.title, cols[0]), strong),
+        Span::styled(fit(&item.artist, cols[1]), quiet),
+        Span::styled(fit(&item.album, cols[2]), faint),
+        Span::styled(format!("{time} "), faint),
+    ])
 }
 
 #[cfg(test)]

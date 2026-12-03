@@ -27,3 +27,6 @@ rustfft = "6"
 # For `poll` on stdin: asking the terminal its colour must not hang a client
 # whose terminal never answers.
 libc = "0.2"
+# The cover, drawn as half-block cells. JPEG and PNG only: the daemon's art
+# cache holds nothing else, and every other codec is build time for nothing.
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }

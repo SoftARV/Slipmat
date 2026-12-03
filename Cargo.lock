@@ -332,6 +332,7 @@ dependencies = [
  "anyhow",
  "crossterm",
  "futures",
+ "image",
  "libc",
  "libpulse-binding",
  "ratatui",
