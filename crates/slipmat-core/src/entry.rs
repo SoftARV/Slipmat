@@ -25,11 +25,36 @@ pub enum Entry {
 }
 
 impl Entry {
+    /// Whole days since an album or playlist was added to the library, or
+    /// `None` for anything else, or a date Apple did not send.
+    pub fn days_since_added(&self) -> Option<i64> {
+        let date = match self {
+            Entry::Album(a) => &a.date_added,
+            Entry::Playlist(p) => &p.date_added,
+            _ => return None,
+        };
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs();
+        Some((secs / 86_400) as i64 - days_from_iso(date)?)
+    }
+
     /// The id used to match a row against what is playing. Only songs have one.
     pub fn catalog_id(&self) -> Option<&str> {
         match self {
             Entry::Song(track) => track.catalog_id.as_deref(),
             _ => None,
+        }
+    }
+
+    /// The cover, portrait or playlist picture, whichever this has.
+    pub fn artwork(&self) -> Option<&crate::music::types::Artwork> {
+        match self {
+            Entry::Song(t) => t.artwork.as_ref(),
+            Entry::Album(a) => a.artwork.as_ref(),
+            Entry::Artist(a) => a.artwork.as_ref(),
+            Entry::Playlist(p) => p.artwork.as_ref(),
         }
     }
 
@@ -106,5 +131,33 @@ impl Entry {
                 p.id.clone(),
             )),
         }
+    }
+}
+
+/// `2026-12-01…` as days since 1970-01-01 (UTC), by the civil-calendar
+/// arithmetic rather than a date crate for one subtraction.
+fn days_from_iso(date: &str) -> Option<i64> {
+    let y: i64 = date.get(0..4)?.parse().ok()?;
+    let m: i64 = date.get(5..7)?.parse().ok()?;
+    let d: i64 = date.get(8..10)?.parse().ok()?;
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
+}
+
+#[cfg(test)]
+mod date_tests {
+    use super::days_from_iso;
+
+    #[test]
+    fn dates_count_days_from_1970() {
+        assert_eq!(days_from_iso("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(days_from_iso("2000-03-01"), Some(11_017));
+        assert_eq!(days_from_iso("2026-12-01T10:00:00Z"), Some(20_788));
+        assert_eq!(days_from_iso("soon"), None);
     }
 }

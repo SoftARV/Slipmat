@@ -19,3 +19,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+
+# The cover's colour, for clients that tint themselves to the record. JPEG and
+# PNG only: the artwork cache holds nothing else.
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }

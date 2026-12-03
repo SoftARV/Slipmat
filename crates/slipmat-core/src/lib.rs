@@ -7,8 +7,10 @@
 //! draws nothing at all still needs all of it: the sidecar contract, the child's
 //! lifetime, our mirror of its state, and the catalog client.
 
+pub mod accent;
 pub mod artwork;
 pub mod catalog;
+pub mod clock;
 pub mod entry;
 pub mod ipc;
 pub mod library_cache;
