@@ -831,15 +831,16 @@ fn key_hints(
             ("space", "play/pause"),
             (if grid { "arrows" } else { "↑↓" }, "move"),
             ("↵", "play/open"),
-            // Above the filter and the queueing keys: moving between tabs is
-            // how you get anywhere, so it is the last hint worth losing.
+            // Right after play: queueing is the other half of choosing what
+            // to hear, and at the end of the line it was cut off unseen.
+            ("j", "play next"),
+            ("l", "add to queue"),
             ("⇥", "tabs"),
             ("v", if grid { "list" } else { "covers" }),
             ("R", "refresh"),
             ("/", "filter"),
             ("oO", "order"),
             ("t", "types"),
-            ("jl", "next/last"),
             ("esc", "back"),
         ]
     } else {

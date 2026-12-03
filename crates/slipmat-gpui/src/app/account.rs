@@ -70,7 +70,7 @@ impl Slipmat {
                     "Show it again",
                     false,
                     cx,
-                    |this| this.send(Request::SignIn),
+                    |this, _| this.send(Request::SignIn),
                 )))
                 .into_any_element()
         } else {
@@ -82,7 +82,7 @@ impl Slipmat {
                     "Sign in with Apple ID",
                     true,
                     cx,
-                    |this| {
+                    |this, _| {
                         this.state.signing_in = true;
                         this.send(Request::SignIn);
                     },

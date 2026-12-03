@@ -498,6 +498,7 @@ fn on_key(key: KeyEvent, link: &link::Link, app: &mut App) -> bool {
         //
         //         i          move the row up
         //     j   k   l      queue next · move it down · queue last
+        //                    (J and L: the whole page)
         //
         // `i` above `k` is up above down, and `j` before `l` is sooner before
         // later. It costs vim's `j`/`k` for the cursor, which the arrows still
@@ -528,6 +529,8 @@ fn on_key(key: KeyEvent, link: &link::Link, app: &mut App) -> bool {
         }
         KeyCode::Char('j') if app.pane == Pane::Browser => app.enqueue(link, true),
         KeyCode::Char('l') if app.pane == Pane::Browser => app.enqueue(link, false),
+        KeyCode::Char('J') if app.pane == Pane::Browser => app.enqueue_page(link, true),
+        KeyCode::Char('L') if app.pane == Pane::Browser => app.enqueue_page(link, false),
         KeyCode::Char('i') if app.pane == Pane::Queue => reorder(link, app, -1),
         KeyCode::Char('k') if app.pane == Pane::Queue => reorder(link, app, 1),
         // **Said, not swallowed.** Reordering only means something in the
@@ -823,6 +826,29 @@ impl App {
             format!("Playing next: {title}")
         } else {
             format!("Added to the queue: {title}")
+        }));
+    }
+
+    /// Put a whole album or playlist in the queue: what `J` and `L` add to
+    /// the single-song `j` and `l`, on a page.
+    fn enqueue_page(&mut self, link: &link::Link, next: bool) {
+        let Showing::Page { title, .. } = &self.browser.showing else {
+            self.message = Some(Notice::bad("Open an album or playlist to queue all of it"));
+            return;
+        };
+        let title = title.clone();
+        let (ids, _) = self.browser.queue_from_here();
+        if ids.is_empty() {
+            self.message = Some(Notice::bad("Nothing here can be streamed"));
+            return;
+        }
+        let count = ids.len();
+        link.send(Request::Enqueue { ids, next });
+        let songs = if count == 1 { "song" } else { "songs" };
+        self.message = Some(Notice::good(if next {
+            format!("Playing next: {title} ({count} {songs})")
+        } else {
+            format!("Added to the queue: {title} ({count} {songs})")
         }));
     }
 

@@ -35,6 +35,7 @@ mod lyrics;
 mod motion;
 mod parts;
 mod player;
+mod queueing;
 mod sidebar;
 
 actions!(
@@ -105,6 +106,12 @@ pub struct Slipmat {
     typed: u64,
     /// Counts pages asked for, so only the latest one can time out.
     asked: u64,
+    /// A song's right-click menu, while it is open.
+    row_menu: Option<queueing::RowMenu>,
+    /// A line over the player saying what just happened, and a count of
+    /// them so only the latest one's timer clears it.
+    saying: Option<String>,
+    said: u64,
 }
 
 /// How long a page may take before it says it is not coming.
@@ -149,6 +156,15 @@ impl Slipmat {
                             // change what the account says.
                             let account_moved =
                                 matches!(*event, Event::Stage(_) | Event::LibraryChanged);
+                            // What nothing else will show: a refusal that
+                            // answers no page being opened, such as a queue
+                            // insert MusicKit turned down.
+                            if let Event::Error { detail } = &*event
+                                && !this.state.opening
+                                && !this.state.recent_loading
+                            {
+                                this.say(detail.clone(), cx);
+                            }
                             this.state.on_event(*event);
                             if this.state.lyrics_shape() != lyrics_before {
                                 this.reset_lyrics();
@@ -227,6 +243,9 @@ impl Slipmat {
             art,
             accent_for: None,
             confirm_sign_out: false,
+            row_menu: None,
+            saying: None,
+            said: 0,
             settings,
             leaving: None,
             arriving: motion::Way::Across,
@@ -723,6 +742,8 @@ impl Render for Slipmat {
                     ),
             )
             .child(self.player(cx))
+            .children(self.saying_layer())
+            .children(self.row_menu_layer(cx))
     }
 }
 

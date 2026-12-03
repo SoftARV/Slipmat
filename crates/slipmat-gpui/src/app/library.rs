@@ -19,9 +19,9 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Rgba,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px, relative,
-    uniform_list,
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    px, relative, uniform_list,
 };
 use slipmat_core::entry::Entry;
 use slipmat_core::ipc::{PlayMode, Request, View as Section};
@@ -190,7 +190,7 @@ impl Slipmat {
                     "Play",
                     true,
                     cx,
-                    |this| this.play_page(PlayMode::InOrder),
+                    |this, _| this.play_page(PlayMode::InOrder),
                 ))
                 .child(label_button(
                     "shuffle-section",
@@ -198,7 +198,7 @@ impl Slipmat {
                     "Shuffle",
                     false,
                     cx,
-                    |this| this.play_page(PlayMode::Shuffled),
+                    |this, _| this.play_page(PlayMode::Shuffled),
                 ))
             })
             .child(
@@ -339,7 +339,7 @@ impl Slipmat {
                                             "Play",
                                             true,
                                             cx,
-                                            |this| this.play_page(PlayMode::InOrder),
+                                            |this, _| this.play_page(PlayMode::InOrder),
                                         ))
                                         .child(label_button(
                                             "shuffle-all",
@@ -347,7 +347,15 @@ impl Slipmat {
                                             "Shuffle",
                                             false,
                                             cx,
-                                            |this| this.play_page(PlayMode::Shuffled),
+                                            |this, _| this.play_page(PlayMode::Shuffled),
+                                        ))
+                                        .child(label_button(
+                                            "queue-all",
+                                            Some(Icon::Queue),
+                                            "Add to Queue",
+                                            false,
+                                            cx,
+                                            |this, cx| this.enqueue_page(cx),
                                         )),
                                 )
                             }),
@@ -416,6 +424,12 @@ impl Slipmat {
                         Some(
                             track_row(ix, first, fields, is_playing, lively, cx)
                                 .on_click(cx.listener(move |this, _, _, cx| this.activate(ix, cx)))
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                                        this.open_row_menu(ix, e.position, cx)
+                                    }),
+                                )
                                 .into_any_element(),
                         )
                     })
@@ -621,6 +635,14 @@ impl Slipmat {
                                         .child(kind),
                                 )
                                 .on_click(cx.listener(move |this, _, _, cx| this.activate(ix, cx)))
+                                .when(matches!(entry, Entry::Song(_)), |d| {
+                                    d.on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                                            this.open_row_menu(ix, e.position, cx)
+                                        }),
+                                    )
+                                })
                                 .into_any_element(),
                         )
                     })

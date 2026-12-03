@@ -173,7 +173,7 @@ pub(super) fn label_button(
     label: &'static str,
     primary: bool,
     cx: &mut Context<Slipmat>,
-    act: impl Fn(&mut Slipmat) + 'static,
+    act: impl Fn(&mut Slipmat, &mut Context<Slipmat>) + 'static,
 ) -> impl IntoElement {
     let ink = if primary { base() } else { bright() };
     div()
@@ -189,5 +189,5 @@ pub(super) fn label_button(
         .bg(if primary { accent() } else { surface() })
         .when_some(shape, |d, shape| d.child(icon(shape, 11., ink)))
         .child(label)
-        .on_click(cx.listener(move |this, _, _, _| act(this)))
+        .on_click(cx.listener(move |this, _, _, cx| act(this, cx)))
 }
