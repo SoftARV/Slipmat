@@ -19,6 +19,7 @@ mod library;
 mod mixer;
 mod serve;
 mod state;
+mod tray;
 mod watchdog;
 
 use anyhow::{Context, Result};

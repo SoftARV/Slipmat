@@ -161,6 +161,17 @@ pub enum Request {
     #[serde(rename = "recentlyAdded")]
     RecentlyAdded,
 
+    /// This connection is a window, which [`Event::Raise`] can bring forward.
+    /// Lets the daemon tell "show the window" from "start one": the tray's
+    /// one entry means either, depending on whether a window is open.
+    #[serde(rename = "window")]
+    Window,
+
+    /// Bring an open window forward: what a second launch asks for instead of
+    /// opening another.
+    #[serde(rename = "raise")]
+    Raise,
+
     /// The current track's lyrics, as far as the daemon has them. Asked for on
     /// attach for the same reason as `stage`: [`Event::Lyrics`] only fires when
     /// the track changes or a fetch lands.
@@ -511,6 +522,15 @@ pub enum Event {
     /// Recently added albums and playlists, answering [`Request::RecentlyAdded`].
     #[serde(rename = "recent")]
     Recent { entries: Vec<Entry> },
+
+    /// Come to the front: somebody asked for the window from the tray.
+    #[serde(rename = "raise")]
+    Raise,
+
+    /// The daemon is leaving on purpose — the tray's Quit — and the player
+    /// with it. A window has nothing left to drive and closes.
+    #[serde(rename = "quitting")]
+    Quitting,
 
     /// The library changed under a client — a refresh landed, or a write
     /// settled. **An invalidation, not the rows**: a client asks for the page

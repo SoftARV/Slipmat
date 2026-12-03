@@ -13,5 +13,8 @@ slipmat-core = { path = "../slipmat-core" }
 anyhow.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+# The tray icon: StatusNotifierItem over D-Bus, on the tokio runtime the
+# daemon already runs. zbus underneath, the same as mpris-server's.
+ksni = "0.3.8"
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

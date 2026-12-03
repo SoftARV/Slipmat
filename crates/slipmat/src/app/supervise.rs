@@ -147,10 +147,16 @@ impl AppModel {
             }
             // The GTK client does not draw lyrics yet; the terminal does.
             Event::Lyrics { .. } => {}
+            // The tray brings windows forward by announcing them, which this
+            // client does not; its own window is raised by launching again.
+            Event::Raise => {}
             // Only answers a request this client does not make.
             Event::Account(_) => {}
             // Answers a request this client does not make.
             Event::Recent { .. } => {}
+            // Quit from the tray: the player is going, on purpose. Leaving
+            // too, rather than redialling — which would start it straight back.
+            Event::Quitting => crate::notify::quit_cleanly(),
             Event::LibraryChanged => {
                 tracing::info!("the daemon refreshed the library");
                 self.reload_from_cache(sender);

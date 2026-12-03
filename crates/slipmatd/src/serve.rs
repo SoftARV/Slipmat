@@ -98,8 +98,14 @@ pub struct Daemon {
     /// is looked up: a client that never shows them should not cost a request
     /// per track, least of all one that leaves Apple for LRCLIB.
     pub lyrics_wanted: std::cell::Cell<bool>,
+    /// Connections that said they are a window, so the tray knows whether
+    /// "show" means bringing one forward or starting one.
+    pub windows: std::cell::Cell<usize>,
     /// The storefront's name, by its code, once Apple has said it.
     pub region: RefCell<Option<(String, String)>>,
+    /// The tray icon, and what it was last told is playing.
+    pub tray: RefCell<Option<crate::tray::Handle>>,
+    pub tray_shows: RefCell<crate::tray::Playing>,
     /// Clients currently connected. The sidecar is only worth holding while
     /// somebody is listening, or something is playing for them to come back to.
     pub clients: std::cell::Cell<usize>,
@@ -168,6 +174,30 @@ impl Daemon {
         if let Some(mpris) = self.mpris.borrow().as_ref() {
             mpris.update(bus::state(self));
         }
+        self.sync_tray();
+    }
+
+    /// Tell the tray what is playing — only when that changed, since this
+    /// runs on every position tick and each update is a D-Bus signal.
+    fn sync_tray(&self) {
+        let Some(handle) = self.tray.borrow().clone() else {
+            return;
+        };
+        let now = {
+            let snap = self.model.borrow().snapshot();
+            crate::tray::Playing {
+                title: snap.title,
+                artist: snap.artist,
+                playing: snap.playing,
+            }
+        };
+        if *self.tray_shows.borrow() == now {
+            return;
+        }
+        *self.tray_shows.borrow_mut() = now.clone();
+        tokio::task::spawn_local(async move {
+            handle.update(|tray| tray.show(now)).await;
+        });
     }
 }
 
@@ -215,7 +245,10 @@ pub async fn run() -> Result<()> {
         art_for: RefCell::new(None),
         lyrics: RefCell::new((None, None)),
         lyrics_wanted: std::cell::Cell::new(false),
+        windows: std::cell::Cell::new(0),
         region: RefCell::new(None),
+        tray: RefCell::new(None),
+        tray_shows: RefCell::new(Default::default()),
         clients: std::cell::Cell::new(0),
         idle: std::cell::Cell::new(false),
         wake: tokio::sync::Notify::new(),
@@ -226,6 +259,17 @@ pub async fn run() -> Result<()> {
     // After the `Rc` exists: MPRIS holds one so a button on a bar can reach the
     // sidecar.
     *daemon.mpris.borrow_mut() = Some(bus::start(&daemon));
+    let tray_daemon = daemon.clone();
+    tokio::task::spawn_local(async move {
+        let Some((handle, mut chosen)) = crate::tray::start().await else {
+            return;
+        };
+        *tray_daemon.tray.borrow_mut() = Some(handle);
+        tray_daemon.sync_tray();
+        while let Some(action) = chosen.recv().await {
+            on_tray(&tray_daemon, action);
+        }
+    });
 
     // Accept loop: one task per client, each holding a handle to the daemon.
     let accepting = daemon.clone();
@@ -729,10 +773,22 @@ fn needs_opening(daemon: &Daemon) -> bool {
     model.player.now_playing.is_none() && !model.player.queue.is_empty()
 }
 
+/// Counts a window for as long as its connection lasts, however it ends.
+struct WindowCount(Rc<Daemon>, bool);
+
+impl Drop for WindowCount {
+    fn drop(&mut self) {
+        if self.1 {
+            self.0.windows.set(self.0.windows.get().saturating_sub(1));
+        }
+    }
+}
+
 async fn client(stream: UnixStream, daemon: Rc<Daemon>) -> Result<()> {
     let (read, mut write) = stream.into_split();
     let mut lines = BufReader::new(read).lines();
     let mut feed: Option<broadcast::Receiver<Event>> = None;
+    let mut window = WindowCount(daemon.clone(), false);
 
     loop {
         // Either the client says something, or — once subscribed — the daemon
@@ -740,7 +796,13 @@ async fn client(stream: UnixStream, daemon: Rc<Daemon>) -> Result<()> {
         let outgoing = tokio::select! {
             biased;
             line = lines.next_line() => match line? {
-                Some(line) => answer(&line, &daemon, &mut feed),
+                Some(line) => {
+                    if !window.1 && matches!(serde_json::from_str(&line), Ok(Request::Window)) {
+                        window.1 = true;
+                        daemon.windows.set(daemon.windows.get() + 1);
+                    }
+                    answer(&line, &daemon, &mut feed)
+                }
                 None => return Ok(()), // client hung up
             },
             event = recv(&mut feed) => Some(event?),
@@ -950,6 +1012,14 @@ fn answer(
             route_transport(daemon, transport);
             None
         }
+        // Counted in `client`, where the connection's lifetime is.
+        Request::Window => None,
+        Request::Raise => {
+            if daemon.windows.get() > 0 {
+                daemon.publish(Event::Raise);
+            }
+            None
+        }
         Request::Account => {
             look_up_region(daemon);
             Some(Event::Account(account(daemon)))
@@ -1037,6 +1107,56 @@ fn look_up_region(daemon: &Rc<Daemon>) {
             daemon.publish(Event::Account(account(&daemon)));
         }
     });
+}
+
+/// Do what was chosen in the tray.
+fn on_tray(daemon: &Rc<Daemon>, action: crate::tray::Action) {
+    use crate::tray::Action;
+    match action {
+        Action::Show if daemon.windows.get() > 0 => daemon.publish(Event::Raise),
+        Action::Show => start_window(),
+        Action::PlayPause => route_transport(daemon, Transport::PlayPause),
+        Action::Next => route_transport(daemon, Transport::Next),
+        Action::Previous => route_transport(daemon, Transport::Previous),
+        Action::Quit => {
+            // Windows are told first, and given a moment to hear it, so they
+            // close rather than report a daemon that vanished.
+            daemon.publish(Event::Quitting);
+            let daemon = daemon.clone();
+            tokio::task::spawn_local(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                daemon.quitting.notify_one();
+            });
+        }
+    }
+}
+
+/// Start a window, when the tray asks for one and none is open: the gpui
+/// client if it was built beside this daemon, else the GTK one.
+fn start_window() {
+    let beside = |name: &str| {
+        std::env::current_exe()
+            .ok()?
+            .parent()
+            .map(|dir| dir.join(name))
+            .filter(|p| p.is_file())
+    };
+    let program = beside("slipmat-gpui")
+        .or_else(|| beside("slipmat"))
+        .unwrap_or_else(|| "slipmat".into());
+    match tokio::process::Command::new(&program)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+    {
+        // Waited on so it is reaped when it closes, rather than left a zombie.
+        Ok(mut child) => {
+            tokio::task::spawn_local(async move {
+                let _ = child.wait().await;
+            });
+        }
+        Err(err) => tracing::warn!(?program, %err, "could not start a window"),
+    }
 }
 
 pub(crate) fn route_transport(daemon: &Rc<Daemon>, transport: Transport) {
@@ -1801,7 +1921,10 @@ mod tests {
             art_for: RefCell::new(None),
             lyrics: RefCell::new((None, None)),
             lyrics_wanted: std::cell::Cell::new(false),
+            windows: std::cell::Cell::new(0),
             region: RefCell::new(None),
+            tray: RefCell::new(None),
+            tray_shows: RefCell::new(Default::default()),
             clients: std::cell::Cell::new(0),
             idle: std::cell::Cell::new(false),
             wake: tokio::sync::Notify::new(),

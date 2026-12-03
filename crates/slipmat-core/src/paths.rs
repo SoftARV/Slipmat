@@ -27,6 +27,13 @@ pub fn artwork_dir() -> Option<PathBuf> {
     Some(cache_dir()?.join("artwork"))
 }
 
+/// The repository's icons, when running from a build tree: an installed copy
+/// finds its icons in the system theme, a `cargo run` would find none.
+pub fn dev_icons() -> Option<PathBuf> {
+    let dir = PathBuf::from(env!("SLIPMAT_WORKSPACE_ROOT")).join("data/icons");
+    dir.is_dir().then_some(dir)
+}
+
 /// `$XDG_STATE_HOME/slipmat`, else `~/.local/state/slipmat`.
 pub fn state_dir() -> Option<PathBuf> {
     Some(xdg("XDG_STATE_HOME", ".local/state")?.join("slipmat"))
