@@ -77,6 +77,8 @@ pub struct View<'a> {
     pub catalog: bool,
     /// Whether it is showing Recently Added, which has no filter or order.
     pub recent: bool,
+    /// The list on screen is a grid of covers, where the arrows walk tiles.
+    pub grid: bool,
     pub bars: &'a [f32],
     pub message: Option<(&'a str, bool)>,
     pub account: Option<&'a slipmat_core::ipc::Account>,
@@ -142,6 +144,7 @@ pub fn draw(frame: &mut Frame, mut view: View) {
             view.typing,
             view.catalog,
             view.recent,
+            view.grid,
         ),
     };
     frame.render_widget(Paragraph::new(foot), inset(hints, PAD, 0));
@@ -778,7 +781,14 @@ fn ends(left: Vec<Span<'static>>, right: Vec<Span<'static>>, width: usize) -> Ve
 /// runs out, so a narrow terminal loses the least useful hint rather than
 /// losing the row. Leaving and quitting are pinned to the right edge from the
 /// start — a player you cannot see how to leave is worse than one with no hints.
-fn key_hints(width: usize, pane: Pane, typing: bool, catalog: bool, recent: bool) -> Line<'static> {
+fn key_hints(
+    width: usize,
+    pane: Pane,
+    typing: bool,
+    catalog: bool,
+    recent: bool,
+    grid: bool,
+) -> Line<'static> {
     // **What the terminal already means.** Ctrl+C is how everybody leaves a
     // program in a terminal, and it is the right key for the one that leaves
     // the music playing. `q` is the one that takes the player with it.
@@ -810,19 +820,21 @@ fn key_hints(width: usize, pane: Pane, typing: bool, catalog: bool, recent: bool
     } else if pane == Pane::Browser && recent {
         vec![
             ("space", "play/pause"),
-            ("↑↓", "move"),
+            (if grid { "arrows" } else { "↑↓" }, "move"),
             ("↵", "open"),
             ("⇥", "tabs"),
+            ("v", if grid { "list" } else { "covers" }),
             ("-=", "volume"),
         ]
     } else if pane == Pane::Browser {
         vec![
             ("space", "play/pause"),
-            ("↑↓", "move"),
+            (if grid { "arrows" } else { "↑↓" }, "move"),
             ("↵", "play/open"),
             // Above the filter and the queueing keys: moving between tabs is
             // how you get anywhere, so it is the last hint worth losing.
             ("⇥", "tabs"),
+            ("v", if grid { "list" } else { "covers" }),
             ("R", "refresh"),
             ("/", "filter"),
             ("oO", "order"),
@@ -1043,7 +1055,7 @@ mod tests {
 
     #[test]
     fn browser_hints_advertise_manual_refresh() {
-        let text = key_hints(300, Pane::Browser, false, false, false)
+        let text = key_hints(300, Pane::Browser, false, false, false, false)
             .spans
             .iter()
             .map(|span| span.content.as_ref())

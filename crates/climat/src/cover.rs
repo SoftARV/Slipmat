@@ -13,7 +13,8 @@
 //! cells at full resolution; the cells underneath are left blank for it.
 //!
 //! The files are core's artwork cache, shared with the daemon and the other
-//! clients. Each is decoded once per size and kept; the frame loop only copies
+//! clients. The now-playing cover is the daemon's; grid tiles are fetched by
+//! `art`. Each is decoded once per size and kept; the frame loop only copies
 //! colours, or moves placements the terminal already holds.
 
 use std::cell::{Cell, RefCell};
@@ -26,8 +27,8 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
 thread_local! {
-    /// Half-block covers already worked out, by file and width, so each is
-    /// decoded once rather than on every frame.
+    /// Half-block covers already worked out, by file and width. A grid is a
+    /// screenful of them, redrawn on every frame, so each is decoded once.
     static CACHE: RefCell<HashMap<(String, u16), Vec<Line<'static>>>> =
         RefCell::new(HashMap::new());
     /// Where the frame just drawn wants pictures, and where they are now.
@@ -36,15 +37,17 @@ thread_local! {
     static WANTED: RefCell<Vec<Placement>> = const { RefCell::new(Vec::new()) };
     static PLACED: RefCell<Vec<Placement>> = const { RefCell::new(Vec::new()) };
     /// The pictures the terminal already holds, by file and size, and the id
-    /// each was given — so a cover that stays put is not sent again.
+    /// each was given — so scrolling a grid moves placements, not pixels.
     static SENT: RefCell<HashMap<(String, u32), u32>> = RefCell::new(HashMap::new());
     static STALE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Where this client's image ids start, clear of anything else's.
 const FIRST_ID: u32 = 7_410_001;
-/// Covers are sent at the cache's own 512px.
+/// The now-playing cover is sent at the cache's own 512px; a grid tile is a
+/// few hundred pixels on screen, and sending more would only slow a scroll.
 const SEND_PX: u32 = 512;
+const TILE_PX: u32 = 240;
 /// Pictures the terminal is asked to hold before they are all dropped and
 /// sent again as needed. A long scroll must not grow its memory forever.
 const KEEP: usize = 240;
@@ -105,6 +108,11 @@ pub fn want(path: Option<&str>, x: u16, y: u16, cols: u16, rows: u16) {
     if let Some(path) = path {
         ask(path, SEND_PX, x, y, cols, rows);
     }
+}
+
+/// Ask for a grid tile's cover at these cells.
+pub fn want_tile(path: &str, x: u16, y: u16, cols: u16, rows: u16) {
+    ask(path, TILE_PX, x, y, cols, rows);
 }
 
 /// A frame that does not ask for a picture takes it away.

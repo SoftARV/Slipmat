@@ -17,8 +17,9 @@ use slipmat_core::entry::Entry;
 use slipmat_core::ipc::{CatalogFilter, View};
 use slipmat_core::sort::SortBy;
 
-use crate::theme::{accent as ACCENT, bright as BRIGHT, dim as DIM};
+use crate::theme::{accent as ACCENT, bright as BRIGHT, dim as DIM, surface as SURFACE};
 use crate::ui::{clock, cursor, fit, row_styles, split};
+use crate::{art, cover};
 
 /// The sections, in the order `1`–`4` select them.
 pub const SECTIONS: [(View, &str); 4] = [
@@ -107,6 +108,14 @@ pub struct Browser {
     /// How many matched before the page limit, so a truncated list says so.
     pub total: usize,
     offset: usize,
+    /// Albums, artists and playlists as a grid of covers rather than a list.
+    /// A choice, kept between runs; songs are always a list.
+    pub grid: bool,
+    /// The grid as last drawn: tiles across, rows on screen, the top row.
+    /// The cursor moves by what was drawn, so the keys match the screen.
+    grid_cols: usize,
+    grid_rows: usize,
+    grid_top: usize,
 }
 
 /// Where a page was opened from.
@@ -155,6 +164,10 @@ impl Default for Browser {
             recent: Vec::new(),
             total: 0,
             offset: 0,
+            grid: false,
+            grid_cols: 1,
+            grid_rows: 1,
+            grid_top: 0,
         }
     }
 }
@@ -166,11 +179,12 @@ fn slot(view: View) -> usize {
 
 impl Browser {
     pub fn clear_account_state(&mut self) {
-        let (view, kinds, sorts) = (self.view, self.kinds, self.sorts);
+        let (view, kinds, sorts, grid) = (self.view, self.kinds, self.sorts, self.grid);
         *self = Self {
             view,
             kinds,
             sorts,
+            grid,
             ..Self::default()
         };
     }
@@ -286,6 +300,35 @@ impl Browser {
     pub fn reset(&mut self) {
         self.cursor = 0;
         self.offset = 0;
+        self.grid_top = 0;
+    }
+
+    /// Whether the list on screen is drawn as covers: chosen, and holding
+    /// nothing a cover would misrepresent. A song is a row with columns.
+    pub fn gridded(&self) -> bool {
+        self.grid && !self.rows.is_empty() && self.rows.iter().all(|e| !matches!(e, Entry::Song(_)))
+    }
+
+    /// Up and down: a row of the list, or a row of tiles. `delta` beyond one
+    /// is a page, which in a grid is the rows on screen.
+    pub fn move_rows(&mut self, delta: isize) {
+        if !self.gridded() {
+            return self.move_cursor(delta);
+        }
+        let rows = if delta.abs() > 1 {
+            delta.signum() * self.grid_rows.max(1) as isize
+        } else {
+            delta
+        };
+        let step = rows * self.grid_cols.max(1) as isize;
+        let target = self.cursor as isize + step;
+        // A step past either end stops at the end rather than not moving, so
+        // the last, shorter row of tiles can always be reached.
+        if (0..self.rows.len() as isize).contains(&target) || delta > 0 {
+            self.move_cursor(step);
+        } else {
+            self.cursor = 0;
+        }
     }
 
     pub fn move_cursor(&mut self, delta: isize) {
@@ -505,6 +548,10 @@ pub fn render(frame: &mut Frame, area: Rect, browser: &mut Browser) {
         return;
     }
 
+    if browser.gridded() && grid(frame, area, browser) {
+        return;
+    }
+    browser.grid_cols = 1;
     let height = area.height as usize;
     browser.scroll(height);
     let width = area.width as usize;
@@ -518,6 +565,93 @@ pub fn render(frame: &mut Frame, area: Rect, browser: &mut Browser) {
         .map(|(i, entry)| row(entry, i == browser.cursor, recent, width))
         .collect();
     frame.render_widget(Paragraph::new(rows), area);
+}
+
+/// The narrowest a tile gets, and the air between tiles.
+const TILE_MIN: u16 = 18;
+const GAP: u16 = 2;
+/// Under the cover: the title, whose it is, then air.
+const UNDER: u16 = 3;
+
+/// Covers in rows, each with its title and whose it is under it. False when
+/// the pane is too short for one row of tiles, and the list is drawn instead.
+fn grid(frame: &mut Frame, area: Rect, browser: &mut Browser) -> bool {
+    // One cell in from the cursor column, the way the list's text sits.
+    let left = area.x + 1;
+    let width = area.width.saturating_sub(2);
+    let cols = ((width + GAP) / (TILE_MIN + GAP)).max(1);
+    let tile = width.saturating_sub(GAP * (cols - 1)) / cols;
+    let cover_rows = cover::rows_for(tile);
+    let tall = cover_rows + UNDER;
+    if tile < 4 || area.height < tall {
+        return false;
+    }
+    let (cols, visible) = (cols as usize, (area.height / tall) as usize);
+    browser.grid_cols = cols;
+    browser.grid_rows = visible;
+    let row = browser.cursor / cols;
+    if row < browser.grid_top {
+        browser.grid_top = row;
+    } else if row >= browser.grid_top + visible {
+        browser.grid_top = row + 1 - visible;
+    }
+
+    let recent = browser.showing.is_recent();
+    let first = browser.grid_top * cols;
+    for (n, entry) in browser
+        .rows
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(visible * cols)
+    {
+        let at = n - first;
+        let x = left + (at % cols) as u16 * (tile + GAP);
+        let y = area.y + (at / cols) as u16 * tall;
+        let picture = Rect::new(x, y, tile, cover_rows);
+        draw_tile_cover(frame, picture, entry);
+
+        let selected = n == browser.cursor;
+        let (strong, quiet, _) = row_styles(selected, false);
+        let under = match entry.days_since_added().filter(|_| recent) {
+            Some(days) => format!("{} · {}", age(days), entry.subtitle()),
+            None => entry.subtitle(),
+        };
+        let text = tile.saturating_sub(1) as usize;
+        let lines = vec![
+            Line::from(vec![
+                cursor(selected),
+                Span::styled(fit(entry.title(), text), strong),
+            ]),
+            Line::from(vec![Span::raw(" "), Span::styled(fit(&under, text), quiet)]),
+        ];
+        let words = Rect::new(x.saturating_sub(1), y + cover_rows, tile + 1, 2);
+        frame.render_widget(Paragraph::new(lines), words);
+    }
+    true
+}
+
+/// The cover, or while it is coming (or if there is none) a flat panel with
+/// the title's first letter, so a tile is never a hole.
+fn draw_tile_cover(frame: &mut Frame, at: Rect, entry: &Entry) {
+    match art::path(entry.artwork()) {
+        Some(path) if cover::graphics() => cover::want_tile(&path, at.x, at.y, at.width, at.height),
+        Some(path) => {
+            let cells = cover::lines(Some(&path), at.width);
+            if !cells.is_empty() {
+                return frame.render_widget(Paragraph::new(cells), at);
+            }
+            placeholder(frame, at, entry);
+        }
+        None => placeholder(frame, at, entry),
+    }
+}
+
+fn placeholder(frame: &mut Frame, at: Rect, entry: &Entry) {
+    let initial: String = entry.title().chars().take(1).collect();
+    let mut lines = vec![Line::default(); (at.height / 2) as usize];
+    lines.push(Line::from(Span::styled(initial, Style::from(DIM()))).centered());
+    frame.render_widget(Paragraph::new(lines).style(Style::new().bg(SURFACE())), at);
 }
 
 /// When something was added, as few characters as say it.
@@ -690,5 +824,73 @@ mod tests {
         assert_eq!(b.opened_from, Origin::Library);
         assert_eq!(b.total, 0);
         assert_eq!(b.offset, 0);
+    }
+
+    fn album(n: usize) -> Entry {
+        Entry::Album(slipmat_core::music::types::Album {
+            id: format!("l.{n}"),
+            date_added: String::new(),
+            name: format!("Album {n}"),
+            artist: String::new(),
+            artwork: None,
+            year: String::new(),
+            track_count: 1,
+            library: true,
+        })
+    }
+
+    #[test]
+    fn a_grid_moves_a_row_of_tiles_at_a_time_and_reaches_the_short_last_row() {
+        let mut b = Browser {
+            grid: true,
+            grid_cols: 4,
+            grid_rows: 2,
+            ..Default::default()
+        };
+        b.replace((0..10).map(album).collect(), 10);
+        b.move_rows(1);
+        assert_eq!(b.cursor, 4);
+        b.move_rows(1);
+        assert_eq!(b.cursor, 8);
+        b.cursor = 7;
+        b.move_rows(1);
+        assert_eq!(b.cursor, 9, "the last row is shorter, and still reachable");
+        b.cursor = 2;
+        b.move_rows(-1);
+        assert_eq!(b.cursor, 0);
+    }
+
+    #[test]
+    fn songs_stay_a_list_whatever_the_choice() {
+        let mut b = Browser {
+            grid: true,
+            ..Default::default()
+        };
+        b.replace(vec![album(1), song(Some("c"))], 2);
+        assert!(!b.gridded());
+        b.replace(vec![album(1), album(2)], 2);
+        assert!(b.gridded());
+    }
+}
+
+/// Whether the library is drawn as covers, kept beside the GTK client's
+/// settings. A file that is missing or unreadable is the list.
+pub mod layout {
+    use std::path::PathBuf;
+
+    fn file() -> Option<PathBuf> {
+        Some(slipmat_core::paths::config_dir()?.join("climat.ini"))
+    }
+
+    pub fn load() -> bool {
+        file()
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .is_some_and(|text| text.lines().any(|l| l.trim() == "layout=grid"))
+    }
+
+    pub fn save(grid: bool) {
+        let Some(file) = file() else { return };
+        let text = format!("layout={}\n", if grid { "grid" } else { "list" });
+        let _ = slipmat_core::artwork::write_atomically(&file, text.as_bytes());
     }
 }

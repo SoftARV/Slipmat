@@ -13,6 +13,7 @@
 //! daemon runs, which wants a display server even with its window hidden. That
 //! is Widevine, not a shortcut, and it is why this cannot run over plain SSH.
 
+mod art;
 mod browser;
 mod cover;
 mod link;
@@ -28,6 +29,7 @@ use crossterm::event::{
 };
 use crossterm::terminal::{LeaveAlternateScreen, disable_raw_mode};
 use futures::StreamExt;
+use slipmat_core::entry::Entry;
 use slipmat_core::ipc::{
     Event, PlayMode, Request, Snapshot, Stage, Transport, View as LibraryView,
 };
@@ -138,7 +140,9 @@ fn main() -> Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let result = runtime.block_on(run());
+    // A `LocalSet`, because the grid's covers are fetched as local tasks
+    // beside the frame loop that asks for them.
+    let result = tokio::task::LocalSet::new().block_on(&runtime, run());
 
     // Restored whatever happened: a panic that leaves the terminal in raw mode
     // and on the alternate screen leaves the shell unusable.
@@ -161,6 +165,8 @@ async fn run() -> Result<()> {
     theme::detect();
 
     let mut app = App::default();
+    app.browser.grid = browser::layout::load();
+    let mut covers = art::start();
     // The library is what the pane opens on, so ask for it with everything else
     // rather than waiting for a key. It comes from the daemon's cache, so this
     // is a local socket round trip and not a request to Apple.
@@ -190,6 +196,7 @@ async fn run() -> Result<()> {
                         catalog: app.browser.showing.is_catalog()
                             || app.browser.opened_from == browser::Origin::Catalog,
                         recent: app.browser.showing.is_recent(),
+                        grid: app.browser.gridded(),
                         bars: &app.bars,
                         browser: &mut app.browser,
                         queue: &mut app.queue,
@@ -239,6 +246,10 @@ async fn run() -> Result<()> {
                 }
                 _ => {}
             },
+            Some((key, path)) = covers.recv() => {
+                art::land(key, path);
+                dirty = true;
+            }
             Some(message) = events.recv() => match message {
                 link::Incoming::Event(event) => {
                     app.on_event(*event, &link);
@@ -339,8 +350,28 @@ fn on_key(key: KeyEvent, link: &link::Link, app: &mut App) -> bool {
         KeyCode::Char(' ') => link.send(Request::Transport(Transport::PlayPause)),
         KeyCode::Char('z') => link.send(Request::Transport(Transport::Previous)),
         KeyCode::Char('b') => link.send(Request::Transport(Transport::Next)),
+        // In a grid of covers the arrows walk the tiles, and shift seeks.
+        KeyCode::Left | KeyCode::Right
+            if app.pane == Pane::Browser
+                && app.browser.gridded()
+                && !key.modifiers.contains(KeyModifiers::SHIFT) =>
+        {
+            app.browser
+                .move_cursor(if code == KeyCode::Left { -1 } else { 1 });
+            app.maybe_page(link);
+        }
         KeyCode::Left => seek(link, app, -5_000),
         KeyCode::Right => seek(link, app, 5_000),
+        KeyCode::Char('v') if app.pane == Pane::Browser => {
+            app.browser.grid = !app.browser.grid;
+            browser::layout::save(app.browser.grid);
+            let songs = app.browser.rows.iter().any(|e| matches!(e, Entry::Song(_)));
+            app.message = Some(Notice::good(match (app.browser.grid, songs) {
+                (false, _) => "List",
+                (true, true) => "Covers — for albums, artists and playlists",
+                (true, false) => "Covers",
+            }));
+        }
         KeyCode::Char('s') => link.send(Request::Transport(Transport::SetShuffle {
             shuffle: !app.snap.shuffle,
         })),
@@ -617,7 +648,7 @@ impl App {
 
     fn pane_cursor(&mut self, delta: isize) {
         match self.pane {
-            Pane::Browser => self.browser.move_cursor(delta),
+            Pane::Browser => self.browser.move_rows(delta),
             Pane::Queue => self.queue.move_cursor(delta),
             Pane::Lyrics => self.lyrics.scroll_by(delta),
             Pane::Account => {}
