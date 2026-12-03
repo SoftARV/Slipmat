@@ -224,6 +224,12 @@ pub enum Request {
     #[serde(rename = "open")]
     Open { kind: PageKind, id: String },
 
+    /// Open an artist's page knowing only the name a track credits — a
+    /// track carries no artist id. Answered with [`Event::Page`], or an
+    /// error naming who could not be found.
+    #[serde(rename = "openArtist")]
+    OpenArtist { name: String },
+
     /// Grow the queue MusicKit already holds, without rebuilding it.
     ///
     /// **Not a `Play`**, and that is the point: rebuilding a queue to add a

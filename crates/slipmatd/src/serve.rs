@@ -856,6 +856,10 @@ fn answer(
             open_page(daemon, kind, id);
             None
         }
+        Request::OpenArtist { name } => {
+            open_artist(daemon, name);
+            None
+        }
         Request::Quit => {
             // Counted around the connection, so this client is in the total.
             // Anyone else attached is a window that would lose its player.
@@ -1405,6 +1409,80 @@ fn search(daemon: &Rc<Daemon>, query: String, filter: CatalogFilter, offset: usi
     });
 }
 
+/// The names a credit could mean, most specific first: "A & B" is a duo
+/// that may have a page of its own, and failing that, A.
+fn credited(name: &str) -> Vec<String> {
+    let mut names = vec![name.trim().to_owned()];
+    let first = [" & ", ", ", " feat. ", " ft. ", " x ", "、"]
+        .iter()
+        .filter_map(|sep| name.find(sep))
+        .min()
+        .map(|at| name[..at].trim().to_owned());
+    names.extend(first.filter(|f| !f.is_empty() && *f != names[0]));
+    names
+}
+
+/// Open the page of the artist a track credits: Apple Music's, with their
+/// whole catalogue, and the library's own artist only when Apple cannot be
+/// asked or has nobody by that name.
+fn open_artist(daemon: &Rc<Daemon>, credit: String) {
+    let names = credited(&credit);
+    let in_library = {
+        let model = daemon.model.borrow();
+        names.iter().find_map(|name| {
+            model
+                .library
+                .artists
+                .iter()
+                .find(|a| a.name.eq_ignore_ascii_case(name))
+                .map(|a| {
+                    let kind = if a.library {
+                        PageKind::LibraryArtist
+                    } else {
+                        PageKind::Artist
+                    };
+                    (kind, a.id.clone())
+                })
+        })
+    };
+    let Some(client) = daemon.client() else {
+        daemon.publish(Event::Error {
+            detail: "Not signed in yet".into(),
+        });
+        return;
+    };
+    let daemon = daemon.clone();
+    tokio::task::spawn_local(async move {
+        for name in &names {
+            let found = client
+                .search(name, CatalogFilter::Artists.types(), 5, 0)
+                .await;
+            let artists = match found {
+                Ok(results) => results.artists,
+                Err(err) => {
+                    tracing::warn!(?err, %name, "looking up an artist failed");
+                    continue;
+                }
+            };
+            // The exact name if Apple has it; its best guess only for the
+            // whole credit, never for a name cut out of one.
+            let pick = artists
+                .iter()
+                .find(|a| a.name.eq_ignore_ascii_case(name))
+                .or_else(|| artists.first().filter(|_| *name == names[0]));
+            if let Some(artist) = pick {
+                return open_page(&daemon, PageKind::Artist, artist.id.clone());
+            }
+        }
+        match in_library {
+            Some((kind, id)) => open_page(&daemon, kind, id),
+            None => daemon.publish(Event::Error {
+                detail: format!("Apple Music has no page for {credit}"),
+            }),
+        }
+    });
+}
+
 /// Fetch an album, artist or playlist and announce it.
 ///
 /// Spawned rather than awaited: this is a network round trip, and a client
@@ -1661,6 +1739,16 @@ mod tests {
     use super::*;
     use slipmat_core::music::types::{Artwork, Track, TrackId};
     use slipmat_core::player::protocol::{Item, Queue, RepeatMode, Tokens};
+
+    #[test]
+    fn a_credit_names_the_whole_act_then_its_lead() {
+        assert_eq!(credited("Daft Punk"), vec!["Daft Punk"]);
+        assert_eq!(credited("A & B, C"), vec!["A & B, C", "A"]);
+        assert_eq!(
+            credited("Lead feat. Guest"),
+            vec!["Lead feat. Guest", "Lead"]
+        );
+    }
 
     #[test]
     fn idle_shutdown_keeps_buffering_alive_but_releases_unused_players() {
