@@ -950,6 +950,10 @@ fn answer(
             look_up_region(daemon);
             Some(Event::Account(account(daemon)))
         }
+        Request::RecentlyAdded => {
+            recently_added(daemon);
+            None
+        }
     }
 }
 
@@ -981,6 +985,28 @@ fn account(daemon: &Daemon) -> slipmat_core::ipc::Account {
         artists: model.library.artists.len(),
         playlists: model.library.playlists.len(),
     }
+}
+
+/// Ask Apple what was added lately, and tell every client. Asked each time:
+/// the list is short and changes as the person adds things.
+fn recently_added(daemon: &Rc<Daemon>) {
+    let Some(client) = daemon.library_client() else {
+        daemon.publish(Event::Recent {
+            entries: Vec::new(),
+        });
+        return;
+    };
+    let daemon = daemon.clone();
+    tokio::task::spawn_local(async move {
+        let entries = match client.recently_added().await {
+            Ok(entries) => entries,
+            Err(err) => {
+                tracing::warn!(%err, "recently added unavailable");
+                Vec::new()
+            }
+        };
+        daemon.publish(Event::Recent { entries });
+    });
 }
 
 /// Ask Apple what the storefront is called, once per storefront, and tell

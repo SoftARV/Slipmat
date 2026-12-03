@@ -156,6 +156,11 @@ pub enum Request {
     #[serde(rename = "account")]
     Account,
 
+    /// Albums and playlists added lately, newest first. Asked of Apple each
+    /// time — it is a short list, and a stale one would be the wrong answer.
+    #[serde(rename = "recentlyAdded")]
+    RecentlyAdded,
+
     /// The current track's lyrics, as far as the daemon has them. Asked for on
     /// attach for the same reason as `stage`: [`Event::Lyrics`] only fires when
     /// the track changes or a fetch lands.
@@ -496,6 +501,10 @@ pub enum Event {
     /// region's name arrives, which is a request to Apple.
     #[serde(rename = "account")]
     Account(Account),
+
+    /// Recently added albums and playlists, answering [`Request::RecentlyAdded`].
+    #[serde(rename = "recent")]
+    Recent { entries: Vec<Entry> },
 
     /// The library changed under a client — a refresh landed, or a write
     /// settled. **An invalidation, not the rows**: a client asks for the page

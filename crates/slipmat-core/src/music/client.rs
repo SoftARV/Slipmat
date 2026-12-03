@@ -567,6 +567,41 @@ impl Client {
         Ok(parsed.data.into_iter().map(T::from).collect())
     }
 
+    /// What was added to the library lately, newest first: **albums and
+    /// playlists**, never songs. That is the shape of Apple's endpoint, not a
+    /// choice — `dateAdded` does not exist per library song (see CLAUDE.md) —
+    /// and it is the same list Apple Music's own "Recently Added" shows.
+    pub async fn recently_added(&self) -> Result<Vec<crate::entry::Entry>> {
+        // Apple's page for this endpoint is 25 at most; two is a screenful
+        // of tiles and more than anyone scrolls a "recent" list for.
+        const PAGE: usize = 25;
+        let mut entries = Vec::new();
+        for offset in [0, PAGE] {
+            let res = self
+                .get(&format!(
+                    "/me/library/recently-added?limit={PAGE}&offset={offset}"
+                ))
+                .send()
+                .await
+                .map_err(Self::transport_error)
+                .context("requesting recently added")?;
+            if res.status() == StatusCode::NOT_FOUND {
+                break;
+            }
+            if !res.status().is_success() {
+                return Err(self.explain(res).await);
+            }
+            let body: serde_json::Value = res.json().await.context("decoding recently added")?;
+            let items = body["data"].as_array().cloned().unwrap_or_default();
+            let full = items.len() == PAGE;
+            entries.extend(items.into_iter().filter_map(recent_entry));
+            if !full {
+                break;
+            }
+        }
+        Ok(entries)
+    }
+
     /// The storefront's name as Apple writes it — `Taiwan` for `tw`.
     pub async fn storefront_name(&self) -> Result<Option<String>> {
         let res = self
@@ -1017,6 +1052,29 @@ struct SearchWire {
     playlists: Option<Response<Resource<PlaylistAttributes>>>,
 }
 
+/// One item of "recently added": an album or a playlist, library or catalog
+/// as its `type` says, or `None` for a kind this does not draw.
+fn recent_entry(item: serde_json::Value) -> Option<crate::entry::Entry> {
+    use crate::entry::Entry;
+    let kind = item["type"].as_str()?.to_owned();
+    let library = kind.starts_with("library-");
+    match kind.trim_start_matches("library-") {
+        "albums" => {
+            let mut album =
+                Album::from(serde_json::from_value::<Resource<AlbumAttributes>>(item).ok()?);
+            album.library = library;
+            Some(Entry::Album(album))
+        }
+        "playlists" => {
+            let mut playlist =
+                Playlist::from(serde_json::from_value::<Resource<PlaylistAttributes>>(item).ok()?);
+            playlist.library = library;
+            Some(Entry::Playlist(playlist))
+        }
+        _ => None,
+    }
+}
+
 /// Percent-encode a search term. The full `url` crate is a lot of dependency
 /// for one query parameter; this covers everything not unreserved per RFC 3986.
 fn urlencode(s: &str) -> String {
@@ -1055,6 +1113,28 @@ fn artist_albums_of(resource: &ArtistResource) -> Vec<Album> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recently_added_reads_albums_and_playlists_and_skips_the_rest() {
+        use crate::entry::Entry;
+        let album = serde_json::json!({
+            "id": "l.abc", "type": "library-albums",
+            "attributes": { "name": "KICK BACK - Single", "artistName": "米津玄師",
+                            "dateAdded": "2026-12-01T10:00:00Z", "trackCount": 1 }
+        });
+        let playlist = serde_json::json!({
+            "id": "p.xyz", "type": "library-playlists",
+            "attributes": { "name": "Night Drive", "dateAdded": "2026-11-28T08:00:00Z" }
+        });
+        let station = serde_json::json!({ "id": "ra.1", "type": "stations", "attributes": {} });
+        let Some(Entry::Album(a)) = recent_entry(album) else {
+            panic!("album not read")
+        };
+        assert!(a.library);
+        assert_eq!(a.date_added, "2026-12-01T10:00:00Z");
+        assert!(matches!(recent_entry(playlist), Some(Entry::Playlist(p)) if p.library));
+        assert!(recent_entry(station).is_none());
+    }
 
     #[test]
     fn search_results_are_nested_differently_to_every_other_endpoint() {

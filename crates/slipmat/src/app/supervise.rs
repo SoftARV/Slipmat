@@ -149,6 +149,8 @@ impl AppModel {
             Event::Lyrics { .. } => {}
             // Only answers a request this client does not make.
             Event::Account(_) => {}
+            // Answers a request this client does not make.
+            Event::Recent { .. } => {}
             Event::LibraryChanged => {
                 tracing::info!("the daemon refreshed the library");
                 self.reload_from_cache(sender);
