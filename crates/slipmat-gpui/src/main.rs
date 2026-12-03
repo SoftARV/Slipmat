@@ -60,6 +60,8 @@ fn main() {
             KeyBinding::new("ctrl-q", Quit, None),
             KeyBinding::new("backspace", input::Erase, Some("SearchInput")),
             KeyBinding::new("enter", input::Submit, Some("SearchInput")),
+            KeyBinding::new("ctrl-v", input::Paste, Some("SearchInput")),
+            KeyBinding::new("shift-insert", input::Paste, Some("SearchInput")),
             KeyBinding::new("escape", input::Cancel, Some("SearchInput")),
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());

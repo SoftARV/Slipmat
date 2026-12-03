@@ -4,8 +4,9 @@
 //! The search field.
 //!
 //! gpui ships no text field, so this is one, cut down to what a search box
-//! needs: text goes in at the end, backspace takes the last character, Enter
-//! submits, Escape gives up. No selection, no mouse caret, no clipboard.
+//! needs: text goes in at the end, backspace takes the last character, a
+//! paste goes in at the end too, Enter submits, Escape gives up. No
+//! selection and no mouse caret.
 //!
 //! **What it cannot skip is the input method.** Typed keys do not arrive as
 //! characters for Chinese or Japanese: the IME composes a run of "marked" text
@@ -24,7 +25,7 @@ use gpui::{
 
 use crate::theme::{FONT, accent, dim, hsla, rule, surface};
 
-actions!(search_input, [Erase, Submit, Cancel]);
+actions!(search_input, [Erase, Submit, Cancel, Paste]);
 
 pub enum SearchEvent {
     /// The text changed; a library filter follows every keystroke.
@@ -94,6 +95,28 @@ impl SearchInput {
         if self.text.pop().is_some() {
             self.changed(cx);
         }
+    }
+
+    /// The clipboard's first line, at the end: a newline in it is not a
+    /// request to search, and a field one line tall cannot show a second.
+    fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
+        let line: String = text
+            .split(['\n', '\r'])
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or_default()
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect();
+        if line.is_empty() {
+            return;
+        }
+        self.marked = None;
+        self.text.push_str(&line);
+        self.changed(cx);
     }
 
     fn submit(&mut self, _: &Submit, _: &mut Window, cx: &mut Context<Self>) {
@@ -258,6 +281,7 @@ impl Render for SearchInput {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::erase))
             .on_action(cx.listener(Self::submit))
+            .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cancel))
             .w_full()
             .h(px(36.))
