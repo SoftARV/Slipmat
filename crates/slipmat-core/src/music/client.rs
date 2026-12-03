@@ -567,6 +567,22 @@ impl Client {
         Ok(parsed.data.into_iter().map(T::from).collect())
     }
 
+    /// The storefront's name as Apple writes it — `Taiwan` for `tw`.
+    pub async fn storefront_name(&self) -> Result<Option<String>> {
+        let res = self
+            .get(&format!("/storefronts/{}", urlencode(&self.storefront)))
+            .send()
+            .await
+            .context("fetching the storefront")?;
+        if !res.status().is_success() {
+            return Err(self.explain(res).await);
+        }
+        let body: serde_json::Value = res.json().await.context("decoding the storefront")?;
+        Ok(body["data"][0]["attributes"]["name"]
+            .as_str()
+            .map(str::to_owned))
+    }
+
     /// A song's lyrics as Apple's TTML, or `None` when it has none.
     ///
     /// **Word-timed first.** `syllable-lyrics` times every word, which is what

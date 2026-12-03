@@ -147,6 +147,8 @@ impl AppModel {
             }
             // The GTK client does not draw lyrics yet; the terminal does.
             Event::Lyrics { .. } => {}
+            // Only answers a request this client does not make.
+            Event::Account(_) => {}
             Event::LibraryChanged => {
                 tracing::info!("the daemon refreshed the library");
                 self.reload_from_cache(sender);

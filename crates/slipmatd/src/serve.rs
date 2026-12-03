@@ -98,6 +98,8 @@ pub struct Daemon {
     /// is looked up: a client that never shows them should not cost a request
     /// per track, least of all one that leaves Apple for LRCLIB.
     pub lyrics_wanted: std::cell::Cell<bool>,
+    /// The storefront's name, by its code, once Apple has said it.
+    pub region: RefCell<Option<(String, String)>>,
     /// Clients currently connected. The sidecar is only worth holding while
     /// somebody is listening, or something is playing for them to come back to.
     pub clients: std::cell::Cell<usize>,
@@ -213,6 +215,7 @@ pub async fn run() -> Result<()> {
         art_for: RefCell::new(None),
         lyrics: RefCell::new((None, None)),
         lyrics_wanted: std::cell::Cell::new(false),
+        region: RefCell::new(None),
         clients: std::cell::Cell::new(0),
         idle: std::cell::Cell::new(false),
         wake: tokio::sync::Notify::new(),
@@ -943,7 +946,67 @@ fn answer(
             route_transport(daemon, transport);
             None
         }
+        Request::Account => {
+            look_up_region(daemon);
+            Some(Event::Account(account(daemon)))
+        }
     }
+}
+
+/// The account as it stands: signed in or not, the region, the library.
+fn account(daemon: &Daemon) -> slipmat_core::ipc::Account {
+    let model = daemon.model.borrow();
+    let signed_in = model.stage == Stage::Ready
+        && model
+            .tokens
+            .as_ref()
+            .is_some_and(|t| t.authorized && t.music_user_token.is_some());
+    let storefront = model
+        .tokens
+        .as_ref()
+        .filter(|_| signed_in)
+        .map(|t| t.storefront.clone());
+    let region = daemon
+        .region
+        .borrow()
+        .as_ref()
+        .filter(|(code, _)| Some(code) == storefront.as_ref())
+        .map(|(_, name)| name.clone());
+    slipmat_core::ipc::Account {
+        signed_in,
+        storefront,
+        region,
+        songs: model.library.tracks.len(),
+        albums: model.library.albums.len(),
+        artists: model.library.artists.len(),
+        playlists: model.library.playlists.len(),
+    }
+}
+
+/// Ask Apple what the storefront is called, once per storefront, and tell
+/// every client when it answers. A miss leaves the code to stand on its own.
+fn look_up_region(daemon: &Rc<Daemon>) {
+    let Some(client) = daemon.library_client() else {
+        return;
+    };
+    let code = client.storefront().to_owned();
+    if daemon
+        .region
+        .borrow()
+        .as_ref()
+        .is_some_and(|(known, _)| *known == code)
+    {
+        return;
+    }
+    // Marked before asking, so a second request does not ask again.
+    *daemon.region.borrow_mut() = Some((code.clone(), code.to_uppercase()));
+    let daemon = daemon.clone();
+    tokio::task::spawn_local(async move {
+        if let Ok(Some(name)) = client.storefront_name().await {
+            *daemon.region.borrow_mut() = Some((code, name));
+            daemon.publish(Event::Account(account(&daemon)));
+        }
+    });
 }
 
 pub(crate) fn route_transport(daemon: &Rc<Daemon>, transport: Transport) {
@@ -1624,6 +1687,7 @@ mod tests {
             art_for: RefCell::new(None),
             lyrics: RefCell::new((None, None)),
             lyrics_wanted: std::cell::Cell::new(false),
+            region: RefCell::new(None),
             clients: std::cell::Cell::new(0),
             idle: std::cell::Cell::new(false),
             wake: tokio::sync::Notify::new(),
@@ -2092,6 +2156,30 @@ mod tests {
                 "{verb:?} mapped to {sent:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_account_says_signed_in_only_with_a_token_that_can_play() {
+        let daemon = daemon();
+        let signed_out = account(&daemon);
+        assert!(!signed_out.signed_in);
+        assert_eq!(signed_out.storefront, None, "no region before signing in");
+
+        {
+            let mut model = daemon.model.borrow_mut();
+            model.stage = Stage::Ready;
+            model.tokens = Some(slipmat_core::player::protocol::Tokens {
+                developer_token: "dev".into(),
+                music_user_token: Some("user".into()),
+                storefront: "tw".into(),
+                authorized: true,
+            });
+        }
+        *daemon.region.borrow_mut() = Some(("tw".into(), "Taiwan".into()));
+        let signed_in = account(&daemon);
+        assert!(signed_in.signed_in);
+        assert_eq!(signed_in.storefront.as_deref(), Some("tw"));
+        assert_eq!(signed_in.region.as_deref(), Some("Taiwan"));
     }
 
     #[test]

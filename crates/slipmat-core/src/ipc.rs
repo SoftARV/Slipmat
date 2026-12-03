@@ -152,6 +152,10 @@ pub enum Request {
     #[serde(rename = "subscribe")]
     Subscribe,
 
+    /// Who is signed in, where, and how much is in the library.
+    #[serde(rename = "account")]
+    Account,
+
     /// The current track's lyrics, as far as the daemon has them. Asked for on
     /// attach for the same reason as `stage`: [`Event::Lyrics`] only fires when
     /// the track changes or a fetch lands.
@@ -488,6 +492,11 @@ pub enum Event {
         lyrics: Option<crate::lyrics::Lyrics>,
     },
 
+    /// The account, answering [`Request::Account`] — and again when the
+    /// region's name arrives, which is a request to Apple.
+    #[serde(rename = "account")]
+    Account(Account),
+
     /// The library changed under a client — a refresh landed, or a write
     /// settled. **An invalidation, not the rows**: a client asks for the page
     /// it is drawing rather than having 535 pushed at it.
@@ -530,6 +539,21 @@ impl From<&Item> for QueueItem {
             duration_ms: item.duration_ms,
         }
     }
+}
+
+/// The account as a client can show it. **No name, no email**: Apple does not
+/// hand those to a web player's token, and nothing here asks for them.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Account {
+    /// Signed in with a subscription that can play.
+    pub signed_in: bool,
+    /// The storefront code, `tw`, and its name, `Taiwan`, once Apple says.
+    pub storefront: Option<String>,
+    pub region: Option<String>,
+    pub songs: usize,
+    pub albums: usize,
+    pub artists: usize,
+    pub playlists: usize,
 }
 
 /// What is playing, flattened for a client that only draws.
