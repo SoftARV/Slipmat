@@ -7,6 +7,7 @@
 
 mod app;
 mod art;
+mod edit;
 mod icons;
 mod input;
 mod instance;
@@ -39,6 +40,7 @@ fn main() {
         // typing, so without the guard a space in a query paused the music and
         // a `y` in one opened the lyrics instead of being typed.
         let player = Some("Slipmat && !SearchInput");
+        let field = Some("SearchInput");
         cx.bind_keys([
             KeyBinding::new("space", PlayPause, player),
             KeyBinding::new("ctrl-right", NextTrack, None),
@@ -58,11 +60,34 @@ fn main() {
             KeyBinding::new("ctrl-f", FocusSearch, None),
             KeyBinding::new("escape", Back, player),
             KeyBinding::new("ctrl-q", Quit, None),
-            KeyBinding::new("backspace", input::Erase, Some("SearchInput")),
-            KeyBinding::new("enter", input::Submit, Some("SearchInput")),
-            KeyBinding::new("ctrl-v", input::Paste, Some("SearchInput")),
-            KeyBinding::new("shift-insert", input::Paste, Some("SearchInput")),
-            KeyBinding::new("escape", input::Cancel, Some("SearchInput")),
+            KeyBinding::new("backspace", input::Erase, field),
+            KeyBinding::new("delete", input::Delete, field),
+            KeyBinding::new("ctrl-backspace", input::EraseWord, field),
+            KeyBinding::new("ctrl-delete", input::DeleteWord, field),
+            KeyBinding::new("left", input::Left, field),
+            KeyBinding::new("right", input::Right, field),
+            KeyBinding::new("shift-left", input::SelectLeft, field),
+            KeyBinding::new("shift-right", input::SelectRight, field),
+            KeyBinding::new("ctrl-left", input::WordLeft, field),
+            KeyBinding::new("ctrl-right", input::WordRight, field),
+            KeyBinding::new("ctrl-shift-left", input::SelectWordLeft, field),
+            KeyBinding::new("ctrl-shift-right", input::SelectWordRight, field),
+            KeyBinding::new("home", input::Home, field),
+            KeyBinding::new("end", input::End, field),
+            KeyBinding::new("shift-home", input::SelectHome, field),
+            KeyBinding::new("shift-end", input::SelectEnd, field),
+            KeyBinding::new("ctrl-a", input::SelectAll, field),
+            KeyBinding::new("ctrl-c", input::Copy, field),
+            KeyBinding::new("ctrl-insert", input::Copy, field),
+            KeyBinding::new("ctrl-x", input::Cut, field),
+            KeyBinding::new("shift-delete", input::Cut, field),
+            KeyBinding::new("ctrl-v", input::Paste, field),
+            KeyBinding::new("shift-insert", input::Paste, field),
+            KeyBinding::new("ctrl-z", input::Undo, field),
+            KeyBinding::new("ctrl-shift-z", input::Redo, field),
+            KeyBinding::new("ctrl-y", input::Redo, field),
+            KeyBinding::new("enter", input::Submit, field),
+            KeyBinding::new("escape", input::Cancel, field),
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         // Closing the window ends this process, not the music: the daemon
