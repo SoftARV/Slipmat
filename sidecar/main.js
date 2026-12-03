@@ -79,6 +79,8 @@ const PARTITION = 'persist:slipmat'
 const WINDOW_MODE = process.env.SLIPMAT_SIDECAR_WINDOW || 'hidden'
 
 const READY_TIMEOUT_MS = 60_000
+/// How long Apple's sign-in window gets to appear before the page is shown.
+const LOGIN_WINDOW_MS = 4000
 const PROBE_INTERVAL_MS = 500
 /// How many times to re-ask for tokens after wiring. The developer token can
 /// land just after MusicKit; ten seconds is plenty and then it stops.
@@ -358,6 +360,32 @@ function reveal() {
   win.focus()
 }
 
+/// Sign in through MusicKit's own `authorize()`, which opens Apple's sign-in in
+/// a small window of Apple's: the music.apple.com page behind it stays hidden,
+/// so what a person sees is Apple's login and nothing that looks like a second
+/// app. If no window appears — a MusicKit that signs in differently, or a hook
+/// not ready yet — the page itself is shown, as before, and its own Sign In
+/// button does the same thing by hand.
+let loginFallback = null
+function signIn() {
+  if (!win) return
+  clearTimeout(loginFallback)
+  const appeared = () => {
+    clearTimeout(loginFallback)
+    loginFallback = null
+  }
+  app.once('browser-window-created', appeared)
+  if (hookReady) win.webContents.send('slipmat:command', { cmd: 'authorize' })
+  loginFallback = setTimeout(
+    () => {
+      app.removeListener('browser-window-created', appeared)
+      log('authorize() opened no window; showing the page to sign in from')
+      reveal()
+    },
+    hookReady ? LOGIN_WINDOW_MS : 0,
+  )
+}
+
 /// Poll the renderer until MusicKit exists, then tell the preload to wire up.
 ///
 /// This runs in the MAIN process on purpose. A show:false window has its
@@ -503,7 +531,7 @@ function dispatch(msg) {
   // Handled here, not in the page.
   switch (msg.cmd) {
     case 'showLogin':
-      if (win) reveal()
+      signIn()
       return
     case 'hide':
       // Always conceal(), never win.hide() directly — conceal() is what
