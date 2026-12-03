@@ -14,7 +14,7 @@ use relm4::gtk;
 use relm4::gtk::prelude::*;
 use relm4::prelude::*;
 
-use super::{AppModel, AppMsg, CommandMsg, TICK_MS, artwork, notify};
+use super::{AppModel, AppMsg, CommandMsg, TICK_MS, notify};
 use crate::components::now_playing::{NowPlayingInput, Snapshot};
 use crate::components::player_view::PlayerViewInput;
 use crate::components::queue_view::{QueueEntry, QueueViewInput};
@@ -247,20 +247,7 @@ impl AppModel {
         match path {
             Some(path) => {
                 let path = PathBuf::from(path);
-                sender.oneshot_command(async move {
-                    // Off the GTK thread (rule 8): the blur is a decode and a
-                    // downscale, and it rides in the same message as the cover
-                    // so the two are never applied a frame apart.
-                    let blurred = path.clone();
-                    let backdrop = relm4::spawn_blocking(move || artwork::backdrop(&blurred))
-                        .await
-                        .ok()
-                        .flatten();
-                    CommandMsg::Artwork {
-                        path: Some(path),
-                        backdrop,
-                    }
-                });
+                sender.oneshot_command(async move { CommandMsg::Artwork { path: Some(path) } });
                 true
             }
             None => {

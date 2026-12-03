@@ -549,7 +549,6 @@ pub enum AppMsg {
     SetTheme(u32),
     SetAccent(crate::style::Accent),
     /// Whether the cover is painted behind the player (#145).
-    SetPlayerBackdrop(bool),
     SetNotifyTrackChange(bool),
     ToggleQueue,
     /// A library row was activated; the position is resolved immediately.
@@ -605,13 +604,7 @@ pub enum CommandMsg {
     Daemon(daemon::Incoming),
     /// Cover art is on disk. `None` when the fetch failed — a missing cover is
     /// cosmetic and must not become a toast.
-    Artwork {
-        path: Option<PathBuf>,
-        /// A tiny copy of the cover, to go behind the bar and the drawer.
-        /// Carried here rather than in its own message because the cover and
-        /// what is drawn from it must be applied together.
-        backdrop: Option<PathBuf>,
-    },
+    Artwork { path: Option<PathBuf> },
     /// A page's header art is on disk, or could not be fetched.
     PageArtwork { page: u64, path: Option<PathBuf> },
     /// The artwork sweep finished. It logs its own numbers; this exists so the
@@ -2148,7 +2141,6 @@ impl AppModel {
                 self.pending_start = None;
                 self.last_item = None;
                 slipmat_core::session::clear();
-                crate::style::set_backdrop(None);
             }
             AppMsg::JumpTo { at, id } => match self.queue_index_at(at, &id) {
                 Some(index) => {
@@ -2174,13 +2166,6 @@ impl AppModel {
                 // Live: the provider is replaced, and every widget already
                 // referencing the accent variables repaints itself.
                 crate::style::set_accent(accent);
-            }
-            AppMsg::SetPlayerBackdrop(on) => {
-                self.settings.player_backdrop = on;
-                self.settings.save();
-                // Live, like the accent. `style` still knows which cover is
-                // showing, so turning it back on needs no track change first.
-                crate::style::set_backdrop_enabled(on);
             }
             AppMsg::SetSort(sort) => {
                 let mut current = self.sorts.get(self.view);
@@ -2376,7 +2361,7 @@ impl AppModel {
                     target.set_artwork(&path);
                 }
             }
-            CommandMsg::Artwork { path, backdrop } => {
+            CommandMsg::Artwork { path } => {
                 if path.as_deref() != self.art_for.as_deref().map(std::path::Path::new) {
                     tracing::debug!("discarding artwork for a track that moved on");
                     return;
@@ -2386,9 +2371,6 @@ impl AppModel {
                     tracing::debug!("artwork unavailable");
                 }
                 self.art_path = path.clone();
-                // Put the cover behind the player. Scaled off the GTK thread
-                // alongside the fetch, so this is only the CSS swap.
-                crate::style::set_backdrop(backdrop.as_deref());
                 self.now_playing
                     .emit(NowPlayingInput::ArtworkReady(path.clone()));
                 self.player_view.emit(PlayerViewInput::Artwork(path));
@@ -2505,7 +2487,6 @@ impl AppModel {
         self.sync_tick(sender);
         self.now_playing.emit(NowPlayingInput::ArtworkReady(None));
         self.player_view.emit(PlayerViewInput::Artwork(None));
-        crate::style::set_backdrop(None);
         self.push_snapshot();
     }
 

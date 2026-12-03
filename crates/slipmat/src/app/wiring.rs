@@ -237,12 +237,12 @@ fn sidebar_headers(widgets: &Widgets, playlists_row: i32) {
             index if index == playlists_row => "Playlists",
             _ => return,
         };
-        let label = gtk::Label::new(Some(title));
+        let label = gtk::Label::new(Some(&title.to_uppercase()));
         label.set_xalign(0.0);
         label.set_margin_start(16);
-        label.set_margin_top(if row.index() == 0 { 6 } else { 12 });
-        label.set_margin_bottom(2);
-        label.add_css_class("heading");
+        label.set_margin_top(if row.index() == 0 { 10 } else { 18 });
+        label.set_margin_bottom(4);
+        label.add_css_class("section-label");
         label.add_css_class("dim-label");
         row.set_header(Some(&label));
     });

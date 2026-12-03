@@ -502,23 +502,6 @@ impl AppModel {
         }
         appearance.add(&accent);
 
-        // #145: a photograph behind small type is distracting to some people,
-        // and libadwaita's own surfaces are plain. Off, the two surfaces fall
-        // back to the bar and sheet backgrounds they had before the backdrop
-        // existed — there is nothing to draw instead.
-        let backdrop = adw::SwitchRow::builder()
-            .title("Album Art Backdrop")
-            .subtitle("The current cover, blurred, behind the player")
-            .active(self.settings.player_backdrop)
-            .build();
-        {
-            let sender = sender.clone();
-            backdrop.connect_active_notify(move |row| {
-                sender.input(AppMsg::SetPlayerBackdrop(row.is_active()));
-            });
-        }
-        appearance.add(&backdrop);
-
         // No group description. It carried a caveat about notifications needing
         // the app to be installed, which is a **developer's** problem — anyone
         // who has Preferences open from a Flatpak or `make install` is already
