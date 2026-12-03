@@ -18,6 +18,7 @@ mod discord;
 mod heal;
 mod library;
 mod mixer;
+mod prefs;
 mod serve;
 mod state;
 mod tray;

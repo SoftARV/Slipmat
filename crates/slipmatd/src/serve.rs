@@ -624,8 +624,16 @@ fn on_event(daemon: &Rc<Daemon>, event: PlayerEvent) {
         PlayerEvent::HookReady { authorized, .. } => {
             daemon.restarts.set(0);
             set_authorization(daemon, *authorized);
+            if *authorized {
+                apply_autoplay(daemon);
+            }
         }
-        PlayerEvent::Authorization { authorized } => set_authorization(daemon, *authorized),
+        PlayerEvent::Authorization { authorized } => {
+            set_authorization(daemon, *authorized);
+            if *authorized {
+                apply_autoplay(daemon);
+            }
+        }
         PlayerEvent::SignedOut => set_authorization(daemon, false),
         PlayerEvent::HookFailed { detail } => {
             let stage = Stage::Broken {
@@ -1238,8 +1246,18 @@ pub(crate) fn route_transport(daemon: &Rc<Daemon>, transport: Transport) {
             daemon.model.borrow_mut().player.seeked_to(position_ms);
             daemon.publish_snapshot();
         }
+        Transport::SetAutoplay { autoplay } => crate::prefs::set_autoplay(autoplay),
         _ => {}
     }
+}
+
+/// Tell MusicKit whether to autoplay, as was last chosen. Sent each time a
+/// signed-in player starts: MusicKit forgets, and the web page's own memory
+/// of it is not ours to trust.
+fn apply_autoplay(daemon: &Daemon) {
+    daemon.send(Command::SetAutoplay {
+        autoplay: crate::prefs::autoplay(),
+    });
 }
 
 /// Fetch the current track's cover, if we do not already have it.
@@ -1893,6 +1911,7 @@ fn command_for(transport: Transport) -> Option<Command> {
         Transport::SetVolume { .. } => return None,
         Transport::SetShuffle { shuffle } => Command::SetShuffle { shuffle },
         Transport::SetRepeat { mode } => Command::SetRepeat { mode },
+        Transport::SetAutoplay { autoplay } => Command::SetAutoplay { autoplay },
     })
 }
 

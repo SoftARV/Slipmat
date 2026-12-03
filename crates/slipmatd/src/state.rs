@@ -98,6 +98,7 @@ impl Model {
             volume: self.volume,
             shuffle: self.player.shuffle,
             repeat: self.player.repeat,
+            autoplay: self.player.autoplay,
             can_next: self.player.has_next(),
             can_previous: self.player.has_previous(),
             quality_kbps: self.player.quality_kbps,

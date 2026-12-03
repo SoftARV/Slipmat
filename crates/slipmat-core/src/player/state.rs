@@ -45,6 +45,8 @@ pub struct PlayerState {
     pub volume: f64,
     pub shuffle: bool,
     pub repeat: RepeatMode,
+    /// MusicKit's autoplay: similar songs follow once the queue runs out.
+    pub autoplay: bool,
     /// The bitrate streaming now, in kbps, when the sidecar can tell.
     pub quality_kbps: Option<u32>,
     /// When `position_ms` was last set, so the UI can interpolate between the
@@ -107,9 +109,14 @@ impl PlayerState {
                 self.last_tick = Some(Instant::now());
                 false
             }
-            Event::Modes { shuffle, repeat } => {
+            Event::Modes {
+                shuffle,
+                repeat,
+                autoplay,
+            } => {
                 self.shuffle = *shuffle;
                 self.repeat = *repeat;
+                self.autoplay = *autoplay;
                 true
             }
             Event::Queue(queue) => {

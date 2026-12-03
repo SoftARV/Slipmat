@@ -105,6 +105,9 @@ pub enum Command {
     SetShuffle { shuffle: bool },
     #[serde(rename = "setRepeat")]
     SetRepeat { mode: RepeatMode },
+    /// MusicKit's own autoplay: similar songs once the queue runs out.
+    #[serde(rename = "setAutoplay")]
+    SetAutoplay { autoplay: bool },
 
     /// Apple's own sign-in, shown exactly once.
     #[serde(rename = "showLogin")]
@@ -169,6 +172,7 @@ impl Command {
             Self::Seek { .. } => "seek",
             Self::SetShuffle { .. } => "setShuffle",
             Self::SetRepeat { .. } => "setRepeat",
+            Self::SetAutoplay { .. } => "setAutoplay",
             Self::RefreshTokens => "refreshTokens",
             Self::ShowLogin => "showLogin",
             Self::Authorize => "authorize",
@@ -240,6 +244,9 @@ pub enum Event {
         shuffle: bool,
         #[serde(default)]
         repeat: RepeatMode,
+        /// Absent from a sidecar older than autoplay, which never had it on.
+        #[serde(default)]
+        autoplay: bool,
     },
 
     /// A non-fatal gap — usually an event name this MusicKit version lacks.
@@ -525,6 +532,28 @@ pub struct Item {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn modes_read_autoplay_and_an_older_sidecar_means_it_is_off() {
+        let on: Event = serde_json::from_str(
+            r#"{"event":"modes","shuffle":false,"repeat":"none","autoplay":true}"#,
+        )
+        .expect("parses");
+        assert!(matches!(on, Event::Modes { autoplay: true, .. }));
+        let old: Event = serde_json::from_str(r#"{"event":"modes","shuffle":true,"repeat":"all"}"#)
+            .expect("parses");
+        assert!(matches!(
+            old,
+            Event::Modes {
+                shuffle: true,
+                autoplay: false,
+                ..
+            }
+        ));
+        let sent = serde_json::to_value(Command::SetAutoplay { autoplay: true }).expect("encodes");
+        assert_eq!(sent["cmd"], "setAutoplay");
+        assert_eq!(sent["autoplay"], true);
+    }
+
     #[test]
     fn quality_reads_with_or_without_what_musickit_exposes() {
         let full: Event =

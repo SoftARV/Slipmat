@@ -122,6 +122,7 @@ tenth of a second and gets the original palette.
 | `z` `b` | Previous / next track |
 | `←` `→` | Seek five seconds |
 | `s` `r` | Shuffle / repeat |
+| `u` | Autoplay: Apple Music keeps playing similar songs when the queue ends |
 | `-` `=` | Volume — the same one your desktop's audio panel shows |
 | `1` – `4` | Songs · albums · artists · playlists |
 | `5` | All of Apple Music |
@@ -137,6 +138,8 @@ tenth of a second and gets the original palette.
 | `↵` | Sign in when prompted; otherwise play the selected track or open its album |
 | `j` | Queue it to play next |
 | `l` | Queue it at the end |
+| `J` `L` | On an album or playlist: queue all of it next, or at the end |
+| `v` | Albums, artists and playlists as a list or as a grid of covers |
 | `d` | Remove it from the queue |
 | `i` `k` | Move it up / down in the queue |
 | `Ctrl+C` | Hide — leave, and let the music keep playing |

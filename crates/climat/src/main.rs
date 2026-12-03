@@ -419,6 +419,9 @@ fn on_key(key: KeyEvent, link: &link::Link, app: &mut App) -> bool {
         KeyCode::Char('r') => link.send(Request::Transport(Transport::SetRepeat {
             mode: next_repeat(app.snap.repeat),
         })),
+        KeyCode::Char('u') => link.send(Request::Transport(Transport::SetAutoplay {
+            autoplay: !app.snap.autoplay,
+        })),
         KeyCode::Char('R') if matches!(app.stage, Stage::Ready) => {
             link.send(Request::Refresh);
             app.refreshing_library = true;

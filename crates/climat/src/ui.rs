@@ -728,7 +728,7 @@ pub fn split(width: usize, weights: &[usize]) -> Vec<usize> {
     out
 }
 
-/// Shuffle, repeat and volume, as words: lit when on, faint when off.
+/// Shuffle, repeat, autoplay and volume, as words: lit when on, faint when off.
 fn modes(snap: &Snapshot) -> Vec<Span<'static>> {
     let word = |text: &str, on: bool| {
         Span::styled(
@@ -744,6 +744,8 @@ fn modes(snap: &Snapshot) -> Vec<Span<'static>> {
         word("shuffle", snap.shuffle),
         Span::raw("   "),
         word(repeat_text(snap), !matches!(snap.repeat, RepeatMode::None)),
+        Span::raw("   "),
+        word("autoplay", snap.autoplay),
         Span::raw("   "),
         Span::styled("vol ", Style::from(DIM())),
         Span::styled(

@@ -203,6 +203,7 @@ function emitModes() {
   emit('modes', {
     shuffle: (pick(() => music.shuffleMode) ?? 0) === 1,
     repeat: ['none', 'one', 'all'][pick(() => music.repeatMode) ?? 0] ?? 'none',
+    autoplay: !!pick(() => music.autoplayEnabled),
   })
 }
 
@@ -262,6 +263,8 @@ function wireEvents() {
   // Shuffle and repeat. Without these the Rust mirror never learns the mode,
   // so its toggle reads false forever and every click sends "on" again.
   on('shuffleModeDidChange', emitModes)
+  // Autoplay: Apple's own "keep playing similar songs once the queue ends".
+  on('autoplayEnabledDidChange', emitModes)
   on('repeatModeDidChange', emitModes)
 
   // Subscribed separately and reported separately. Collapsing them into one
@@ -484,6 +487,15 @@ const commands = {
     // Turning shuffle off restores the queue's original order, so the queue
     // itself has changed even though no item was added or removed.
     emit('queue', currentQueue('items'))
+  },
+  // MusicKit refuses quietly where it cannot autoplay (anything but songs,
+  // or no subscription): the echo says what it actually did.
+  setAutoplay: ({ autoplay }) => {
+    if (!music || !('autoplayEnabled' in music)) {
+      throw new Error('this MusicKit build has no autoplay')
+    }
+    music.autoplayEnabled = !!autoplay
+    emitModes()
   },
   setRepeat: ({ mode }) => {
     // MusicKit: 0 none, 1 one, 2 all

@@ -442,6 +442,11 @@ pub enum Transport {
     SetRepeat {
         mode: RepeatMode,
     },
+    /// Turn Apple Music's autoplay on or off. Kept by the daemon as a
+    /// preference and applied again whenever the player starts.
+    SetAutoplay {
+        autoplay: bool,
+    },
 }
 
 /// Daemon → client.
@@ -612,6 +617,10 @@ pub struct Snapshot {
     pub volume: f64,
     pub shuffle: bool,
     pub repeat: RepeatMode,
+    /// Similar songs follow once the queue runs out, as Apple Music's own
+    /// autoplay does. Absent from a daemon older than it.
+    #[serde(default)]
+    pub autoplay: bool,
     pub can_next: bool,
     /// The bitrate streaming now, in kbps: AAC 256 on the web player when it
     /// is asked for, 64 when it is not. Absent when the sidecar cannot tell.

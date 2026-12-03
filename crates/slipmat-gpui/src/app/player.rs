@@ -75,6 +75,7 @@ impl Slipmat {
 
         let shuffle = snap.shuffle;
         let repeat = snap.repeat;
+        let autoplay = snap.autoplay;
         let play_icon = if snap.playing {
             Icon::Pause
         } else {
@@ -118,6 +119,18 @@ impl Slipmat {
                         RepeatMode::One => RepeatMode::None,
                     };
                     this.transport(Transport::SetRepeat { mode })
+                },
+            ))
+            .child(icon_toggle(
+                "autoplay",
+                Icon::Autoplay,
+                autoplay,
+                "Autoplay: similar songs when the queue ends",
+                cx,
+                move |this, _| {
+                    this.transport(Transport::SetAutoplay {
+                        autoplay: !autoplay,
+                    })
                 },
             ));
 
