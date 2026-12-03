@@ -1,0 +1,21 @@
+[package]
+name = "slipmat-gpui"
+description = "Slipmat, drawn with gpui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+slipmat-core = { path = "../slipmat-core" }
+
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+gpui = "0.2.2"
+# The channel from the daemon's reader thread into gpui's executor: gpui awaits
+# any `Stream`, and `futures`' unbounded one needs no runtime of its own.
+futures = "0.3"
+# Covers are fetched by core's `artwork::fetch`, which is reqwest and needs a
+# tokio runtime; gpui has its own executor, so one small runtime runs on a
+# thread of its own for this and nothing else.
+tokio.workspace = true

@@ -5,6 +5,7 @@ members = [
     "crates/slipmatd",
     "crates/slipmat",
     "crates/climat",
+    "crates/slipmat-gpui",
 ]
 
 # Shared so the two crates cannot drift apart on a version.
@@ -37,3 +38,9 @@ tokio = { version = "1", features = [
     "signal",
 ] }
 tracing = "0.1"
+
+# gpui, taffy and the text shaper unoptimised redraw at a fraction of their
+# speed, and a debug window stuttered on every click. Dependencies are built
+# optimised even in a debug build; Slipmat's own crates stay quick to compile.
+[profile.dev.package."*"]
+opt-level = 2
