@@ -228,6 +228,11 @@ impl Slipmat {
             return empty_note("");
         };
         let header = page.header.clone();
+        // Where Back goes, by name when it is another page.
+        let back_to = match self.state.behind.last() {
+            Some(previous) => format!("‹  {}", previous.header.title()),
+            None => "‹  Back".to_string(),
+        };
         let songs = page
             .entries
             .iter()
@@ -288,7 +293,8 @@ impl Slipmat {
                     .text_size(px(12.5))
                     .cursor_pointer()
                     .hover(|d| d.text_color(bright()))
-                    .child("‹  Back")
+                    .one_line()
+                    .child(back_to)
                     .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
             )
             .child(

@@ -769,19 +769,19 @@ impl App {
                 index: self.queue.cursor,
             });
         }
-        let origin = self.browser.showing.origin();
         let Some(entry) = self.browser.selected() else {
             return;
         };
         if let Some((kind, id)) = entry.page_target() {
             // Named before the daemon answers, so an album that takes a moment
             // to arrive shows whose it is rather than going blank.
-            self.browser.showing = Showing::Page {
+            let opening = Showing::Page {
                 title: entry.title().to_owned(),
                 subtitle: entry.subtitle(),
                 loading: true,
             };
-            self.browser.opened_from = origin;
+            self.browser.leave_for_page();
+            self.browser.showing = opening;
             self.browser.rows.clear();
             self.browser.reset();
             return link.send(Request::Open { kind, id });
@@ -854,6 +854,9 @@ impl App {
 
     /// Esc: out of a page first, then out of a filter.
     fn back(&mut self, link: &link::Link) {
+        if matches!(self.browser.showing, Showing::Page { .. }) && self.browser.page_back() {
+            return;
+        }
         if matches!(self.browser.showing, Showing::Page { .. }) {
             // **Back to where the page was opened from.** An album reached from
             // a catalog search belongs to the search, and returning to the
@@ -1041,7 +1044,7 @@ impl App {
             }
             Event::Page {
                 header, entries, ..
-            } => {
+            } if self.browser.awaiting_page() => {
                 self.browser.showing = Showing::Page {
                     title: header.title().to_owned(),
                     subtitle: header.subtitle(),
@@ -1050,6 +1053,8 @@ impl App {
                 self.browser.replace(entries, 0);
                 self.browser.reset();
             }
+            // Answering a page this window has since left, or never asked for.
+            Event::Page { .. } => {}
             Event::LibraryChanged => {
                 self.message = None;
                 if matches!(self.stage, Stage::Ready)

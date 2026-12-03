@@ -31,6 +31,7 @@ pub const SECTIONS: [(View, &str); 4] = [
 
 /// What the pane is showing: a section of the library, all of Apple Music, or a
 /// page opened from either.
+#[derive(Clone)]
 pub enum Showing {
     Library,
     /// Catalog results. **Nothing is fetched until it is asked for** — every
@@ -99,9 +100,12 @@ pub struct Browser {
     /// year — so choosing "Recently Added" for albums must not leave songs
     /// claiming to be sorted by a date they do not carry.
     pub sorts: [(SortBy, bool); 4],
-    /// Which list the page on screen was opened from, so `esc` goes back
-    /// there rather than to the library.
+    /// Which list the first page was opened from, so `esc` goes back there
+    /// rather than to the library.
     pub opened_from: Origin,
+    /// The pages the one on screen was opened from, latest last: an album
+    /// reached from an artist goes back to the artist, not to the list.
+    behind: Vec<Behind>,
     /// What Apple last said was added lately — kept, like `found`, because
     /// `rows` belongs to whatever is on screen.
     pub recent: Vec<Entry>,
@@ -126,6 +130,16 @@ pub enum Origin {
     Catalog,
     Recent,
 }
+
+/// A page left for another, as it was: its rows and where the cursor sat.
+struct Behind {
+    showing: Showing,
+    rows: Vec<Entry>,
+    cursor: usize,
+}
+
+/// How many pages back are remembered: far more than anyone steps through.
+const PAGES_BEHIND: usize = 30;
 
 impl Showing {
     pub fn is_catalog(&self) -> bool {
@@ -161,6 +175,7 @@ impl Default for Browser {
             paging: false,
             sorts: [(SortBy::Title, false); 4],
             opened_from: Origin::Library,
+            behind: Vec::new(),
             recent: Vec::new(),
             total: 0,
             offset: 0,
@@ -178,6 +193,50 @@ fn slot(view: View) -> usize {
 }
 
 impl Browser {
+    /// About to open a page from the one on screen, or from a list: a page
+    /// is kept to come back to, a list starts the trail afresh.
+    pub fn leave_for_page(&mut self) {
+        match &self.showing {
+            Showing::Page { loading: false, .. } => {
+                self.behind.push(Behind {
+                    showing: self.showing.clone(),
+                    rows: std::mem::take(&mut self.rows),
+                    cursor: self.cursor,
+                });
+                if self.behind.len() > PAGES_BEHIND {
+                    self.behind.remove(0);
+                }
+            }
+            // A page still loading was never seen; it is replaced, not kept.
+            Showing::Page { .. } => {}
+            _ => {
+                self.opened_from = self.showing.origin();
+                self.behind.clear();
+            }
+        }
+    }
+
+    /// Back to the page this one was opened from, if it was.
+    pub fn page_back(&mut self) -> bool {
+        let Some(previous) = self.behind.pop() else {
+            return false;
+        };
+        self.showing = previous.showing;
+        self.rows = previous.rows;
+        self.total = self.rows.len();
+        self.offset = 0;
+        self.grid_top = 0;
+        self.cursor = previous.cursor.min(self.rows.len().saturating_sub(1));
+        true
+    }
+
+    /// Whether a page answer is one being waited for. The daemon tells every
+    /// client of every page, and a late one must not replace where `esc`
+    /// already went.
+    pub fn awaiting_page(&self) -> bool {
+        matches!(self.showing, Showing::Page { loading: true, .. })
+    }
+
     pub fn clear_account_state(&mut self) {
         let (view, kinds, sorts, grid) = (self.view, self.kinds, self.sorts, self.grid);
         *self = Self {
@@ -837,6 +896,35 @@ mod tests {
             track_count: 1,
             library: true,
         })
+    }
+
+    #[test]
+    fn a_page_opened_from_a_page_goes_back_to_it_then_to_the_list() {
+        let page = |title: &str, loading| Showing::Page {
+            title: title.into(),
+            subtitle: String::new(),
+            loading,
+        };
+        let mut b = Browser {
+            showing: Showing::Catalog { searching: false },
+            ..Default::default()
+        };
+        b.leave_for_page();
+        b.showing = page("Artist", false);
+        b.replace((0..5).map(album).collect(), 5);
+        b.cursor = 3;
+
+        b.leave_for_page();
+        b.showing = page("Album", true);
+        b.rows.clear();
+        assert!(b.awaiting_page());
+
+        assert!(b.page_back());
+        assert!(matches!(&b.showing, Showing::Page { title, .. } if title == "Artist"));
+        assert_eq!((b.rows.len(), b.cursor), (5, 3), "as it was left");
+        assert!(!b.awaiting_page(), "the album's late answer is not wanted");
+        assert!(!b.page_back(), "the artist was the first page");
+        assert_eq!(b.opened_from, Origin::Catalog);
     }
 
     #[test]

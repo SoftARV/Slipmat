@@ -40,6 +40,9 @@ pub struct Page {
     pub entries: Vec<Entry>,
 }
 
+/// How many pages back are remembered: far more than anyone steps through.
+const PAGES_BEHIND: usize = 30;
+
 pub struct State {
     pub stage: Stage,
     pub snap: Snapshot,
@@ -55,6 +58,10 @@ pub struct State {
     pub known: Vec<(Section, Vec<Entry>, usize)>,
     /// A page opened over the section, until `back`.
     pub page: Option<Page>,
+    /// The pages this one was opened from, the latest last: an artist
+    /// reached from an album goes back to the album, not to the list under
+    /// both.
+    pub behind: Vec<Page>,
     pub opening: bool,
     /// Why the page being opened could not be.
     pub page_error: Option<String>,
@@ -99,6 +106,7 @@ impl Default for State {
             total: 0,
             known: Vec::new(),
             page: None,
+            behind: Vec::new(),
             opening: false,
             page_error: None,
             landed: None,
@@ -162,6 +170,7 @@ impl State {
                     self.known.clear();
                     self.queue.clear();
                     self.page = None;
+                    self.behind.clear();
                 }
                 self.stage = stage;
             }
@@ -278,6 +287,14 @@ impl State {
     /// The page asked for arrives on screen: the answer if it is in, else
     /// the clicked row's name until it is.
     pub fn show_page(&mut self, clicked: Entry) {
+        // The page on screen is kept to come back to — unless it never
+        // arrived, which leaves nothing worth returning to.
+        if let Some(current) = self.page.take().filter(|_| !self.placeholder) {
+            self.behind.push(current);
+            if self.behind.len() > PAGES_BEHIND {
+                self.behind.remove(0);
+            }
+        }
         match self.landed.take() {
             Some(page) => {
                 self.placeholder = false;
@@ -293,8 +310,23 @@ impl State {
         }
     }
 
+    /// Back one page, or off the pages altogether when this was the first.
+    pub fn page_back(&mut self) {
+        match self.behind.pop() {
+            Some(previous) => {
+                self.page = Some(previous);
+                self.opening = false;
+                self.landed = None;
+                self.placeholder = false;
+                self.page_error = None;
+            }
+            None => self.close_page(),
+        }
+    }
+
     pub fn close_page(&mut self) {
         self.page = None;
+        self.behind.clear();
         self.opening = false;
         self.landed = None;
         self.placeholder = false;
@@ -480,5 +512,53 @@ mod tests {
             lyrics: Some(Lyrics::default()),
         });
         assert!(state.current_lyrics().is_none());
+    }
+
+    #[test]
+    fn back_from_a_page_opened_on_a_page_returns_to_that_page() {
+        let album = || {
+            Entry::Album(slipmat_core::music::types::Album {
+                id: "a".into(),
+                date_added: String::new(),
+                name: "The Album".into(),
+                artist: "Someone".into(),
+                artwork: None,
+                year: String::new(),
+                track_count: 1,
+                library: false,
+            })
+        };
+        let artist = || {
+            Entry::Artist(slipmat_core::music::types::Artist {
+                id: "b".into(),
+                name: "Someone".into(),
+                artwork: None,
+                genres: String::new(),
+                library: false,
+            })
+        };
+        let mut state = State {
+            place: Place::Recent,
+            ..Default::default()
+        };
+        state.begin_opening();
+        state.show_page(album());
+        state.on_event(Event::Page {
+            kind: slipmat_core::ipc::PageKind::Album,
+            id: "a".into(),
+            header: album(),
+            entries: Vec::new(),
+        });
+        state.begin_opening();
+        state.show_page(artist());
+        state.page_back();
+        assert_eq!(
+            state.page.as_ref().map(|p| p.header.title().to_owned()),
+            Some("The Album".to_owned())
+        );
+        assert!(!state.opening, "the artist's late answer must not land");
+        state.page_back();
+        assert!(state.page.is_none());
+        assert_eq!(state.place, Place::Recent);
     }
 }

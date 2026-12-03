@@ -97,7 +97,7 @@ impl Slipmat {
         match then {
             Nav::Place(place) => self.go_now(place, cx),
             Nav::Open(entry) => self.open_now(*entry, cx),
-            Nav::Back => self.state.close_page(),
+            Nav::Back => self.state.page_back(),
         }
         0.
     }
