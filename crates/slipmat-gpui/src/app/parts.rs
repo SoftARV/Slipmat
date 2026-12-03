@@ -104,7 +104,7 @@ pub(super) fn icon_toggle(
 }
 
 /// A word under the pointer, for an icon that says nothing on its own.
-struct Tip(&'static str);
+pub(super) struct Tip(pub(super) &'static str);
 
 impl gpui::Render for Tip {
     fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {

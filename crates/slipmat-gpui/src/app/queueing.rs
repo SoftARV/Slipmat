@@ -12,14 +12,18 @@
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Pixels, Point,
+    AnyElement, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Pixels, Point,
     StatefulInteractiveElement, Styled, anchored, deferred, div, px,
 };
 use slipmat_core::ipc::Request;
 
 use super::Slipmat;
-use super::parts::OneLine;
-use crate::theme::{bright, panel, rule, surface};
+use super::parts::{OneLine, Tip};
+use crate::icons::{Icon, icon};
+use crate::theme::{bright, muted, panel, rule, surface};
+
+/// The group a song row's hover-only buttons answer to.
+pub(super) const ROW_GROUP: &str = "song-row";
 
 /// How long the confirmation stays: long enough to read a title.
 const SAID_FOR: Duration = Duration::from_millis(2600);
@@ -36,24 +40,68 @@ pub(super) struct RowMenu {
 impl Slipmat {
     /// Right-click on row `ix` of the list on screen.
     pub(super) fn open_row_menu(&mut self, ix: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(entry) = self.state.list().get(ix) else {
-            return;
-        };
-        match entry.catalog_id() {
-            Some(id) => {
-                self.row_menu = Some(RowMenu {
-                    at,
-                    id: id.to_owned(),
-                    title: entry.title().to_owned(),
-                });
-                cx.notify();
-            }
-            None => self.say("Apple cannot stream this one", cx),
+        if let Some((id, title)) = self.streamable(ix, cx) {
+            self.row_menu = Some(RowMenu { at, id, title });
+            cx.notify();
         }
     }
 
-    /// Every song on the open album or playlist, after what is queued.
-    pub(super) fn enqueue_page(&mut self, cx: &mut Context<Self>) {
+    /// Row `ix`'s song, next or at the end: the buttons a row shows on hover.
+    fn enqueue_row(&mut self, ix: usize, next: bool, cx: &mut Context<Self>) {
+        if let Some((id, title)) = self.streamable(ix, cx) {
+            self.enqueue(vec![id], &title, next, cx);
+        }
+    }
+
+    /// Row `ix`'s id and title, or a word that it cannot be streamed.
+    fn streamable(&mut self, ix: usize, cx: &mut Context<Self>) -> Option<(String, String)> {
+        let entry = self.state.list().get(ix)?;
+        match entry.catalog_id() {
+            Some(id) => Some((id.to_owned(), entry.title().to_owned())),
+            None => {
+                self.say("Apple cannot stream this one", cx);
+                None
+            }
+        }
+    }
+
+    /// Play next and add to the queue, as two buttons a song row shows while
+    /// the pointer is over it: the same as its right-click menu, in sight.
+    pub(super) fn queue_buttons(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let button = |key: &'static str,
+                      shape: Icon,
+                      label: &'static str,
+                      next: bool,
+                      cx: &mut Context<Self>| {
+            div()
+                .id((key, ix))
+                .size(px(28.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|d| d.bg(surface()))
+                .tooltip(move |_, cx| cx.new(|_| Tip(label)).into())
+                .child(icon(shape, 14., muted()))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.enqueue_row(ix, next, cx);
+                }))
+        };
+        div()
+            .flex()
+            .flex_shrink_0()
+            .gap_1()
+            .opacity(0.)
+            .group_hover(ROW_GROUP, |s| s.opacity(1.))
+            .child(button("row-next", Icon::PlayNext, "Play Next", true, cx))
+            .child(button("row-later", Icon::Queue, "Add to Queue", false, cx))
+            .into_any_element()
+    }
+
+    /// Every song on the open album or playlist: next, or after what is
+    /// queued.
+    pub(super) fn enqueue_page(&mut self, next: bool, cx: &mut Context<Self>) {
         let Some(title) = self
             .state
             .page
@@ -66,7 +114,7 @@ impl Slipmat {
         if ids.is_empty() {
             return self.say("Nothing here can be streamed", cx);
         }
-        self.enqueue(ids, &title, false, cx);
+        self.enqueue(ids, &title, next, cx);
     }
 
     fn enqueue(&mut self, ids: Vec<String>, title: &str, next: bool, cx: &mut Context<Self>) {

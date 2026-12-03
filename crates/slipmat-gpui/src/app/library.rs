@@ -28,6 +28,7 @@ use slipmat_core::ipc::{PlayMode, Request, View as Section};
 
 use super::Slipmat;
 use super::parts::{OneLine, art_square, artist_link, label_button};
+use super::queueing::ROW_GROUP;
 use crate::art::{THUMB, TILE};
 use crate::icons::Icon;
 use crate::state::{Place, SECTIONS, clock};
@@ -338,6 +339,7 @@ impl Slipmat {
                                     div()
                                         .pt_3()
                                         .flex()
+                                        .flex_wrap()
                                         .gap_2p5()
                                         .child(label_button(
                                             "play-all",
@@ -356,12 +358,20 @@ impl Slipmat {
                                             |this, _| this.play_page(PlayMode::Shuffled),
                                         ))
                                         .child(label_button(
+                                            "next-all",
+                                            Some(Icon::PlayNext),
+                                            "Play Next",
+                                            false,
+                                            cx,
+                                            |this, cx| this.enqueue_page(true, cx),
+                                        ))
+                                        .child(label_button(
                                             "queue-all",
                                             Some(Icon::Queue),
                                             "Add to Queue",
                                             false,
                                             cx,
-                                            |this, cx| this.enqueue_page(cx),
+                                            |this, cx| this.enqueue_page(false, cx),
                                         )),
                                 )
                             }),
@@ -428,15 +438,24 @@ impl Slipmat {
                         };
                         let fields = [t.title, t.artist, t.album, clock(t.duration_ms)];
                         Some(
-                            track_row(ix, first, fields, is_playing, lively, cx)
-                                .on_click(cx.listener(move |this, _, _, cx| this.activate(ix, cx)))
-                                .on_mouse_down(
-                                    MouseButton::Right,
-                                    cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                                        this.open_row_menu(ix, e.position, cx)
-                                    }),
-                                )
-                                .into_any_element(),
+                            track_row(
+                                ix,
+                                first,
+                                fields,
+                                is_playing,
+                                lively,
+                                Some(this.queue_buttons(ix, cx)),
+                                cx,
+                            )
+                            .group(ROW_GROUP)
+                            .on_click(cx.listener(move |this, _, _, cx| this.activate(ix, cx)))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                                    this.open_row_menu(ix, e.position, cx)
+                                }),
+                            )
+                            .into_any_element(),
                         )
                     })
                     .collect::<Vec<_>>()
@@ -633,6 +652,9 @@ impl Slipmat {
                                                 .child(entry.subtitle()),
                                         ),
                                 )
+                                .when(matches!(entry, Entry::Song(_)), |d| {
+                                    d.group(ROW_GROUP).child(this.queue_buttons(ix, cx))
+                                })
                                 .child(
                                     div()
                                         .w(px(72.))
@@ -684,6 +706,7 @@ impl Slipmat {
                                 fields,
                                 ix == position,
                                 lively,
+                                None,
                                 cx,
                             )
                             .on_click(cx.listener(move |this, _, _, _| {
@@ -875,6 +898,7 @@ fn track_row(
     fields: [String; 4],
     playing: bool,
     lively: bool,
+    actions: Option<AnyElement>,
     cx: &mut Context<Slipmat>,
 ) -> Stateful<gpui::Div> {
     let [title, artist, album, time] = fields;
@@ -947,6 +971,7 @@ fn track_row(
                 .text_color(dim())
                 .child(album),
         )
+        .children(actions)
         .child(
             div()
                 .w(px(TIME_W))
