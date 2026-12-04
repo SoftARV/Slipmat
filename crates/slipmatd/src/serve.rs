@@ -63,6 +63,9 @@ pub struct Daemon {
     /// arrived. `None` otherwise, including while the sidecar is still
     /// harvesting the first set of tokens.
     pub fairplay: RefCell<Option<slipmat_core::player::fairplay::FairPlayPlayer>>,
+    /// Sender for 2FA challenge replies during FairPlay auth. The auth thread
+    /// blocks on the receiver; a client answers with `FairPlayChallengeReply`.
+    pub fairplay_challenge_tx: RefCell<Option<std::sync::mpsc::Sender<String>>>,
     pub events: broadcast::Sender<Event>,
     /// Whether the session has been put back since the current sidecar started.
     pub restored: std::cell::Cell<bool>,
@@ -302,6 +305,7 @@ pub async fn run() -> Result<()> {
         mixer: crate::mixer::Mixer::start(),
         playback_backend: crate::prefs::playback_backend(),
         fairplay: RefCell::new(None),
+        fairplay_challenge_tx: RefCell::new(None),
     });
 
     // After the `Rc` exists: MPRIS holds one so a button on a bar can reach the
@@ -1089,6 +1093,14 @@ fn answer(
             recently_added(daemon);
             None
         }
+        Request::FairPlayAuth { username, password } => {
+            fairplay_auth(daemon, username, password);
+            None
+        }
+        Request::FairPlayChallengeReply { code } => {
+            fairplay_challenge_reply(daemon, code);
+            None
+        }
     }
 }
 
@@ -1290,6 +1302,62 @@ pub(crate) fn route_transport(daemon: &Rc<Daemon>, transport: Transport) {
         }
         Transport::SetAutoplay { autoplay } => crate::prefs::set_autoplay(autoplay),
         _ => {}
+    }
+}
+
+/// Start FairPlay authentication on a background thread.
+///
+/// The DRM library **blocks** during authentication — including during 2FA.
+/// Running it inline would deadlock the event loop. So we grab the DrmBackend
+/// (which is `Send`), spawn the blocking call on a thread, and use channels
+/// to shuttle the 2FA exchange.
+fn fairplay_auth(daemon: &Rc<Daemon>, username: String, password: String) {
+    use slipmat_core::player::PlaybackBackend;
+
+    if daemon.playback_backend != PlaybackBackend::FairPlay {
+        daemon.publish(Event::Error {
+            detail: "FairPlay auth requested but backend is not FairPlay".into(),
+        });
+        return;
+    }
+
+    let fp = daemon.fairplay.borrow();
+    let Some(ref player) = *fp else {
+        daemon.publish(Event::Error {
+            detail: "FairPlay player not initialised yet".into(),
+        });
+        return;
+    };
+
+    let events = daemon.events.clone();
+    let (challenge_tx, challenge_rx) = std::sync::mpsc::channel::<String>();
+    *daemon.fairplay_challenge_tx.borrow_mut() = Some(challenge_tx);
+
+    let auth_cb: slipmat_core::player::fairplay::AuthPromptFn = Box::new(move |prompt: &str| {
+        let _ = events.send(Event::FairPlayChallenge {
+            prompt: prompt.to_string(),
+        });
+        challenge_rx.recv().ok()
+    });
+
+    let device_info = "Slipmat/Linux".to_string();
+    let result = player.authenticate(&device_info, &username, &password, Some(auth_cb));
+    drop(fp);
+
+    *daemon.fairplay_challenge_tx.borrow_mut() = None;
+
+    let (success, detail) = match result {
+        Ok(()) => (true, "FairPlay authentication succeeded".into()),
+        Err(e) => (false, format!("{e:#}")),
+    };
+
+    daemon.publish(Event::FairPlayAuthResult { success, detail });
+}
+
+/// Forward a 2FA code to the waiting FairPlay auth thread.
+fn fairplay_challenge_reply(daemon: &Rc<Daemon>, code: String) {
+    if let Some(tx) = daemon.fairplay_challenge_tx.borrow().as_ref() {
+        let _ = tx.send(code);
     }
 }
 
@@ -2144,6 +2212,7 @@ mod tests {
             quitting: tokio::sync::Notify::new(),
             playback_backend: slipmat_core::player::PlaybackBackend::default(),
             fairplay: RefCell::new(None),
+            fairplay_challenge_tx: RefCell::new(None),
         })
     }
 

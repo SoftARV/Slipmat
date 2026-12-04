@@ -20,6 +20,7 @@ use tokio::sync::mpsc;
 
 use slipmat_drm::audio::AudioSession;
 pub use slipmat_drm::pipeline::PipelineConfig;
+pub use slipmat_drm::AuthPromptFn;
 use slipmat_drm::pipeline;
 use slipmat_drm::DrmBackend;
 

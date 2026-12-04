@@ -292,6 +292,22 @@ pub enum Request {
         start: PlayMode,
     },
 
+    /// Authenticate the FairPlay backend with an Apple ID.
+    ///
+    /// Only meaningful when `playback-backend=fairplay`. The daemon forwards
+    /// the credentials to the DRM library; a 2FA challenge comes back as
+    /// [`Event::FairPlayChallenge`], and the client answers with
+    /// [`Request::FairPlayChallengeReply`].
+    #[serde(rename = "fairplayAuth")]
+    FairPlayAuth {
+        username: String,
+        password: String,
+    },
+
+    /// Answer a 2FA challenge from FairPlay authentication.
+    #[serde(rename = "fairplayChallengeReply")]
+    FairPlayChallengeReply { code: String },
+
     /// Stop the daemon: stop playing, save the session, exit.
     ///
     /// **Refused while another client is attached.** Quitting takes the player
@@ -546,6 +562,15 @@ pub enum Event {
     /// Whether the daemon is replacing the complete library cache.
     #[serde(rename = "libraryRefreshing")]
     LibraryRefreshing { refreshing: bool },
+
+    /// FairPlay needs a 2FA code. The client shows a dialog and answers with
+    /// [`Request::FairPlayChallengeReply`].
+    #[serde(rename = "fairplayChallenge")]
+    FairPlayChallenge { prompt: String },
+
+    /// FairPlay authentication completed — either succeeded or failed.
+    #[serde(rename = "fairplayAuthResult")]
+    FairPlayAuthResult { success: bool, detail: String },
 
     /// Something went wrong that a person should see.
     #[serde(rename = "error")]
