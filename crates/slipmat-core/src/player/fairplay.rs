@@ -315,11 +315,7 @@ async fn player_loop(
     }
 }
 
-fn emit_queue(
-    queue: &[String],
-    position: usize,
-    evt_tx: &mpsc::UnboundedSender<Event>,
-) {
+fn emit_queue(queue: &[String], position: usize, evt_tx: &mpsc::UnboundedSender<Event>) {
     let items: Vec<Item> = queue
         .iter()
         .map(|id| Item {

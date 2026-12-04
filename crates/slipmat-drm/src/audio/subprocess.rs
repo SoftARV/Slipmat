@@ -1,19 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Miguel Rincon
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Audio output for decrypted FairPlay streams.
-//!
-//! Takes decrypted fMP4 (ALAC or AAC) data and plays it through the system
-//! audio stack. Two backends are tried in order:
-//!
-//! 1. **GStreamer** via `gst-launch-1.0` with `fdsrc` — preferred because it
-//!    can report position through `gst-launch-1.0 --messages`, and the
-//!    PipeWire sink avoids resampling.
-//! 2. **ffplay** / **mpv** as a fallback — simpler but no position reporting.
-//!
-//! Position reporting sends the current playback position in milliseconds
-//! through an optional callback at ~1 Hz. The FairPlay player loop uses
-//! this to emit `Event::Position` for MPRIS and the UI.
+//! Subprocess audio backend: pipes decrypted fMP4 to gst-play-1.0, ffplay, or mpv.
 
 use std::process::Stdio;
 use std::sync::Arc;
@@ -25,10 +13,6 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
-/// A handle to an audio playback session.
-///
-/// Each session plays one track. The session tracks elapsed time for
-/// position reporting.
 pub struct AudioSession {
     child: Arc<Mutex<Option<tokio::process::Child>>>,
     playing: Arc<AtomicBool>,
@@ -39,10 +23,6 @@ pub struct AudioSession {
 }
 
 impl AudioSession {
-    /// Start playing decrypted audio data.
-    ///
-    /// `data` is the complete decrypted fMP4. `duration_ms` is the track
-    /// duration from the HLS manifest, used to bound position reporting.
     pub async fn play(data: Vec<u8>, duration_ms: u64) -> Result<Self> {
         let player = find_player()?;
 
@@ -69,7 +49,6 @@ impl AudioSession {
             }
             drop(stdin);
 
-            // Update position from wall clock until the player finishes.
             loop {
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                 if !p.load(Ordering::Relaxed) {
@@ -82,7 +61,6 @@ impl AudioSession {
 
         let child = Arc::new(Mutex::new(Some(child)));
 
-        // Spawn a task to detect when the player process exits.
         let c = child.clone();
         let p2 = playing.clone();
         tokio::spawn(async move {
@@ -102,17 +80,14 @@ impl AudioSession {
         })
     }
 
-    /// Whether audio is still playing (not finished, not stopped).
     pub fn is_playing(&self) -> bool {
         self.playing.load(Ordering::Relaxed) && !self.paused.load(Ordering::Relaxed)
     }
 
-    /// Whether the session has finished (player exited or was stopped).
     pub fn is_finished(&self) -> bool {
         !self.playing.load(Ordering::Relaxed)
     }
 
-    /// Current playback position in milliseconds.
     pub fn position_ms(&self) -> u64 {
         if self.paused.load(Ordering::Relaxed) {
             return self.position_ms.load(Ordering::Relaxed);
@@ -125,7 +100,6 @@ impl AudioSession {
         }
     }
 
-    /// Wait for the player to finish.
     pub async fn wait(&self) -> Result<()> {
         while self.playing.load(Ordering::Relaxed) {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -133,7 +107,6 @@ impl AudioSession {
         Ok(())
     }
 
-    /// Stop playback by killing the player process.
     pub async fn stop(&self) {
         if let Some(child) = self.child.lock().await.as_mut() {
             let _ = child.kill().await;
@@ -141,7 +114,6 @@ impl AudioSession {
         self.playing.store(false, Ordering::Relaxed);
     }
 
-    /// Pause playback by sending SIGSTOP to the player process.
     pub async fn pause(&self) {
         #[cfg(unix)]
         if let Some(child) = self.child.lock().await.as_ref()
@@ -154,7 +126,6 @@ impl AudioSession {
         self.paused.store(true, Ordering::Relaxed);
     }
 
-    /// Resume playback by sending SIGCONT to the player process.
     pub async fn resume(&self) {
         #[cfg(unix)]
         if let Some(child) = self.child.lock().await.as_ref()

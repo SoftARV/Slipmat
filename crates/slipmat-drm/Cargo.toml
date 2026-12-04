@@ -8,11 +8,17 @@ build = "build.rs"
 
 [dependencies]
 anyhow.workspace = true
+gstreamer = { version = "0.23", optional = true }
+gstreamer-app = { version = "0.23", optional = true }
 libc = "0.2"
 reqwest.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+
+[features]
+default = ["gst"]
+gst = ["dep:gstreamer", "dep:gstreamer-app"]
 
 [build-dependencies]
 cc = "1"
