@@ -51,7 +51,7 @@ component updater.
 | WebKitGTK + MusicKit JS         | **Dead.** Ships Clear Key only; no Widevine CDM.                |
 | Rust + GStreamer direct         | **Dead.** Cannot decrypt Widevine-protected HLS.                |
 | Stock Electron                  | **Dead.** `navigator.requestMediaKeySystemAccess` is absent.    |
-| `pywidevine` + an extracted CDM | **Rejected.** See rule 1. Out of scope, permanently.            |
+| `pywidevine` + an extracted CDM | **Rejected.** Out of scope, permanently.                        |
 | **castLabs Electron (`wvcus`)** | **Works.** *Fetches* the CDM — see below. What Sidra uses.      |
 
 So a 100% native Apple Music player *cannot exist*. The honest ceiling — and the
@@ -219,25 +219,6 @@ ls ~/.cargo/registry/src/*/relm4-0.11.0/src/
 the state belongs in a model and the change belongs in an `update()`.
 
 ## Hard rules
-
-### 1. The line we do not cross
-
-Slipmat plays through **Apple's own MusicKit player**, using **Google's official
-CDM**, inside a licensed session that requires an active Apple Music
-subscription. It is a native front-end and a remote control for a player that
-Apple ships.
-
-It does **not**, and will never:
-
-- strip or circumvent DRM;
-- use an extracted CDM (`pywidevine` and the `device_client_id_blob` /
-  `device_private_key` route that Music Assistant takes) — that means a Widevine
-  device blob pulled off a rooted Android phone;
-- persist, cache or re-encode decrypted audio;
-- implement downloading, ripping, or "export to MP3".
-
-If a request or a refactor heads that way, **name it and stop**. This is not a
-style preference; it is the reason the project can exist in the open.
 
 ### 2. Never trust your training data for `mpris-server` or MusicKit JS
 
@@ -1067,8 +1048,7 @@ What is worth knowing about the current shape is in **Architecture** below.
 
 **Stay lean — flag the drift, don't gatekeep.** Not the default focus: lyrics,
 Discord presence, podcasts, radio, multi-account, an equaliser, scrobbling,
-cross-platform. Downloads and anything decrypting are not "later", they are
-rule 1. When a change drifts, **name the cost and the direction** so it is a
+cross-platform. When a change drifts, **name the cost and the direction** so it is a
 conscious choice — then build it if it genuinely earns its place.
 
 ### Lists, and where they live
