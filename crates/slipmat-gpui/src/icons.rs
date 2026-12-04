@@ -25,6 +25,7 @@ pub enum Icon {
     Search,
     Autoplay,
     PlayNext,
+    Star,
 }
 
 /// `icon` in a `side`-pixel square, in one colour.
@@ -84,6 +85,19 @@ fn strokes(icon: Icon) -> &'static [&'static [(f32, f32)]] {
             (0.80, 0.32),
             (0.90, 0.38),
             (0.94, 0.50),
+        ]],
+        Icon::Star => &[&[
+            (0.5, 0.09),
+            (0.6, 0.39),
+            (0.92, 0.39),
+            (0.66, 0.58),
+            (0.76, 0.89),
+            (0.5, 0.7),
+            (0.24, 0.89),
+            (0.34, 0.58),
+            (0.08, 0.39),
+            (0.4, 0.39),
+            (0.5, 0.09),
         ]],
         // The queue's list with the new line going in at the top, under the
         // playing one: play next, where `Queue` adds at the end.

@@ -424,7 +424,11 @@ impl Slipmat {
             "songs",
             count,
             cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
-                let playing = this.state.snap.track_id.clone();
+                // A row just clicked is drawn as playing before the player
+                // confirms it, with its bars still until it does.
+                let starting = this.state.starting.clone();
+                let playing = starting.clone().or(this.state.snap.track_id.clone());
+                let lively = lively && starting.is_none();
                 range
                     .filter_map(|ix| {
                         let Entry::Song(t) = this.state.list().get(ix)?.clone() else {
@@ -434,7 +438,10 @@ impl Slipmat {
                             playing.is_some() && t.catalog_id.as_deref() == playing.as_deref();
                         let first = match lead {
                             Lead::Cover => Leading::Cover(this.art.path(t.artwork.as_ref(), THUMB)),
-                            Lead::Number => Leading::Number(t.track_number as usize),
+                            Lead::Number => Leading::Number {
+                                n: t.track_number as usize,
+                                popular: t.popular,
+                            },
                         };
                         let fields = [t.title, t.artist, t.album, clock(t.duration_ms)];
                         Some(
@@ -702,7 +709,10 @@ impl Slipmat {
                         Some(
                             track_row(
                                 ix,
-                                Leading::Number(ix + 1),
+                                Leading::Number {
+                                    n: ix + 1,
+                                    popular: false,
+                                },
                                 fields,
                                 ix == position,
                                 lively,
@@ -884,10 +894,11 @@ fn columns_header(numbered: bool) -> impl IntoElement {
         )
 }
 
-/// What a table row starts with.
+/// What a table row starts with. A popular number carries the dot Apple
+/// Music puts beside an album's most played songs.
 enum Leading {
     Cover(Option<std::path::PathBuf>),
-    Number(usize),
+    Number { n: usize, popular: bool },
 }
 
 /// One row of a track table: its lead, title, artist, album and time. The
@@ -903,10 +914,11 @@ fn track_row(
 ) -> Stateful<gpui::Div> {
     let [title, artist, album, time] = fields;
     let covered = matches!(lead, Leading::Cover(_));
+    let popular = matches!(lead, Leading::Number { popular: true, .. });
     let first = match lead {
         Leading::Cover(path) => art_square(path, THUMB_PX),
-        Leading::Number(_) if playing => bars(lively).into_any_element(),
-        Leading::Number(n) => div()
+        Leading::Number { .. } if playing => bars(lively).into_any_element(),
+        Leading::Number { n, .. } => div()
             .text_color(dim())
             .child(n.to_string())
             .into_any_element(),
@@ -926,7 +938,11 @@ fn track_row(
                 .flex()
                 .items_center()
                 .justify_end()
+                .gap_2()
                 .pr(px(if covered { 0. } else { 12. }))
+                .when(popular, |d| {
+                    d.child(div().size(px(5.)).rounded_full().bg(muted()))
+                })
                 .child(first),
         )
         .child(

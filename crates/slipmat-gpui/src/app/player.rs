@@ -17,7 +17,7 @@ use gpui::{
     Bounds, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     ParentElement, Pixels, Rgba, Stateful, Styled, canvas, div, px, relative,
 };
-use slipmat_core::ipc::{Stage, Transport};
+use slipmat_core::ipc::{Request, Stage, Transport, WriteAction};
 use slipmat_core::player::protocol::RepeatMode;
 
 use super::Slipmat;
@@ -76,6 +76,7 @@ impl Slipmat {
         let shuffle = snap.shuffle;
         let repeat = snap.repeat;
         let autoplay = snap.autoplay;
+        let favorite = self.state.playing_is_favorite();
         let play_icon = if snap.playing {
             Icon::Pause
         } else {
@@ -85,6 +86,14 @@ impl Slipmat {
             .flex()
             .items_center()
             .gap_3p5()
+            .child(icon_toggle(
+                "favorite",
+                Icon::Star,
+                favorite,
+                "Favourite",
+                cx,
+                move |this, cx| this.set_favorite(!favorite, cx),
+            ))
             .child(icon_toggle(
                 "shuffle",
                 Icon::Shuffle,
@@ -229,6 +238,34 @@ impl Slipmat {
             .child(now_playing)
             .child(middle)
             .child(extras)
+    }
+}
+
+impl Slipmat {
+    /// Star or unstar the song playing. The daemon picks the route: REST to
+    /// add, MusicKit to take away.
+    fn set_favorite(&mut self, favorite: bool, cx: &mut Context<Self>) {
+        let Some(id) = self.state.snap.track_id.clone() else {
+            return;
+        };
+        self.send(Request::Write {
+            action: if favorite {
+                WriteAction::Favorite
+            } else {
+                WriteAction::Unfavorite
+            },
+            id: id.clone(),
+        });
+        self.state.starred.insert(id, favorite);
+        // Sent, not done: Apple only promises to get to it.
+        self.say(
+            if favorite {
+                "Favouriting…"
+            } else {
+                "Removing favourite…"
+            },
+            cx,
+        );
     }
 }
 

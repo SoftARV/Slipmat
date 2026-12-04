@@ -459,6 +459,7 @@ impl Slipmat {
             self.navigate(motion::Nav::Open(Box::new(entry)), motion::Way::Forward, cx);
             return;
         }
+        let clicked = entry.catalog_id().map(str::to_owned);
         let (ids, index) = self.state.queue_from(index);
         if !ids.is_empty() {
             self.send(Request::Play {
@@ -466,7 +467,27 @@ impl Slipmat {
                 index,
                 start: PlayMode::Clicked,
             });
+            self.show_starting(clicked, cx);
         }
+    }
+
+    /// Mark the clicked row as the one playing at once, and let the mark go
+    /// if the player never confirms it — an unplayable song, a lost daemon.
+    fn show_starting(&mut self, clicked: Option<String>, cx: &mut Context<Self>) {
+        self.state.starting = clicked.clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(5))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.state.starting == clicked {
+                    this.state.starting = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Show an album, playlist or artist: drawn at once from the row that was

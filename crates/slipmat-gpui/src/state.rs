@@ -93,6 +93,14 @@ pub struct State {
     pub sort: (slipmat_core::sort::SortBy, bool),
     /// Sign in was pressed and Apple's window has not been dealt with yet.
     pub signing_in: bool,
+    /// Stars given or taken from this window, by catalog id. Apple answers a
+    /// write with 202 and the library catches up later, so until it does the
+    /// click is the better witness.
+    pub starred: std::collections::HashMap<String, bool>,
+    /// The song just clicked, until the player says it is the one playing:
+    /// MusicKit takes most of a second to start, and a row that did nothing
+    /// in that time was clicked again.
+    pub starting: Option<String>,
 }
 
 impl Default for State {
@@ -126,6 +134,8 @@ impl Default for State {
             recent_error: None,
             sort: Default::default(),
             signing_in: false,
+            starred: std::collections::HashMap::new(),
+            starting: None,
         }
     }
 }
@@ -135,6 +145,9 @@ impl State {
         match event {
             Event::Snapshot(snap) => {
                 let now = self.clock.adopt(&snap);
+                if snap.track_id.is_some() && snap.track_id == self.starting {
+                    self.starting = None;
+                }
                 self.snap = snap;
                 self.snap.position_ms = now;
             }
@@ -168,6 +181,7 @@ impl State {
                 if stage == Stage::SignedOut {
                     self.rows.clear();
                     self.known.clear();
+                    self.starred.clear();
                     self.queue.clear();
                     self.page = None;
                     self.behind.clear();
@@ -372,6 +386,28 @@ impl State {
             .filter(|e| e.catalog_id().is_some())
             .count();
         (ids, at)
+    }
+
+    /// Whether the song playing is a favourite: a star from this window if
+    /// there was one, else whatever the lists on hand say about it.
+    pub fn playing_is_favorite(&self) -> bool {
+        let Some(id) = self.snap.track_id.as_deref() else {
+            return false;
+        };
+        if let Some(&starred) = self.starred.get(id) {
+            return starred;
+        }
+        let pages = self.page.iter().chain(&self.behind);
+        self.known
+            .iter()
+            .flat_map(|(_, entries, _)| entries)
+            .chain(&self.rows)
+            .chain(pages.flat_map(|p| &p.entries))
+            .find_map(|e| match e {
+                Entry::Song(t) if t.catalog_id.as_deref() == Some(id) => Some(t.favorite),
+                _ => None,
+            })
+            .unwrap_or(false)
     }
 
     pub fn progress(&self) -> f32 {
