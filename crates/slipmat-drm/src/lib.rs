@@ -16,6 +16,7 @@
 
 pub mod ffi;
 pub mod hls;
+pub mod pipeline;
 
 use std::ffi::CString;
 use std::path::Path;

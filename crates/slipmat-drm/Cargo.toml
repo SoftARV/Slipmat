@@ -8,7 +8,9 @@ build = "build.rs"
 
 [dependencies]
 anyhow.workspace = true
+reqwest.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
 tracing.workspace = true
 
 [build-dependencies]

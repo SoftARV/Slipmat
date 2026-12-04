@@ -152,6 +152,11 @@ fn parse_attr(attrs: &str, key: &str) -> Option<String> {
     }
 }
 
+/// Resolve a potentially relative URL against a base URL.
+pub fn resolve_url_from_base(base: &str, relative: &str) -> String {
+    resolve_url(base, relative)
+}
+
 fn resolve_url(base: &str, relative: &str) -> String {
     if relative.starts_with("http://") || relative.starts_with("https://") {
         return relative.to_owned();
