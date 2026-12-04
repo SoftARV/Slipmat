@@ -10,7 +10,7 @@
 
 use relm4::ComponentSender;
 
-use super::{AppModel, CommandMsg, Stage};
+use super::{AppModel, AppMsg, CommandMsg, Stage};
 use crate::daemon;
 use slipmat_core::ipc::{Event, Request, Stage as DaemonStage, Transport};
 
@@ -180,6 +180,12 @@ impl AppModel {
                 // Not asked for: this client reads the cache the daemon writes
                 // and does its own filtering, sorting and grids, which is
                 // presentation rather than something to ask across a socket.
+            }
+            Event::FairPlayChallenge { prompt } => {
+                sender.input(AppMsg::FairPlayChallenge(prompt));
+            }
+            Event::FairPlayAuthResult { success, detail } => {
+                sender.input(AppMsg::FairPlayAuthResult { success, detail });
             }
             Event::Error { detail } => self.toast(&detail),
         }

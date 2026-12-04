@@ -594,6 +594,23 @@ pub enum AppMsg {
         at: usize,
         id: String,
     },
+    /// Open the FairPlay Apple ID login dialog.
+    #[allow(dead_code)]
+    FairPlaySignIn,
+    /// Submit Apple ID credentials for FairPlay auth.
+    FairPlayAuth {
+        username: String,
+        password: String,
+    },
+    /// The daemon is asking for a 2FA code.
+    FairPlayChallenge(String),
+    /// Answer the 2FA challenge.
+    FairPlayChallengeReply(String),
+    /// Auth finished.
+    FairPlayAuthResult {
+        success: bool,
+        detail: String,
+    },
 }
 
 #[derive(Debug)]
@@ -2279,6 +2296,25 @@ impl AppModel {
             AppMsg::PlayFrom(index) => {
                 let visible = self.visible_entries();
                 self.play_entries(&visible, index, PlayMode::Clicked);
+            }
+            AppMsg::FairPlaySignIn => {
+                self.show_fairplay_login(root, &sender);
+            }
+            AppMsg::FairPlayAuth { username, password } => {
+                self.ask(Request::FairPlayAuth { username, password });
+            }
+            AppMsg::FairPlayChallenge(prompt) => {
+                self.show_fairplay_2fa(root, &sender, &prompt);
+            }
+            AppMsg::FairPlayChallengeReply(code) => {
+                self.ask(Request::FairPlayChallengeReply { code });
+            }
+            AppMsg::FairPlayAuthResult { success, detail } => {
+                if success {
+                    self.toast("FairPlay authentication succeeded");
+                } else {
+                    self.toast(&format!("FairPlay authentication failed: {detail}"));
+                }
             }
         }
     }

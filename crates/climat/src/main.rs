@@ -1071,6 +1071,7 @@ impl App {
             }
             // The daemon refuses things — removing the track it is playing is
             // the one that will be hit most. Saying so is rule 4's job.
+            Event::FairPlayChallenge { .. } | Event::FairPlayAuthResult { .. } => {}
             Event::Error { detail } => {
                 // A recent list that will not come stops saying it is coming.
                 if let Showing::Recent { loading: true } = self.browser.showing {

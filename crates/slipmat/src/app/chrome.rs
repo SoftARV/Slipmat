@@ -528,4 +528,99 @@ impl AppModel {
         dialog.add(&page);
         dialog.present(Some(parent));
     }
+
+    pub(super) fn show_fairplay_login(
+        &self,
+        parent: &adw::ApplicationWindow,
+        sender: &ComponentSender<Self>,
+    ) {
+        let dialog = adw::AlertDialog::builder()
+            .heading("FairPlay Sign In")
+            .body("Enter your Apple ID credentials for FairPlay playback.")
+            .close_response("cancel")
+            .default_response("sign-in")
+            .build();
+
+        dialog.add_response("cancel", "Cancel");
+        dialog.add_response("sign-in", "Sign In");
+        dialog.set_response_appearance("sign-in", adw::ResponseAppearance::Suggested);
+
+        let extra = gtk::Box::new(gtk::Orientation::Vertical, 12);
+
+        let username_row = adw::EntryRow::builder()
+            .title("Apple ID")
+            .build();
+
+        let password_row = adw::PasswordEntryRow::builder()
+            .title("Password")
+            .build();
+
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .css_classes(["boxed-list"])
+            .build();
+        list.append(&username_row);
+        list.append(&password_row);
+        extra.append(&list);
+
+        dialog.set_extra_child(Some(&extra));
+
+        let s = sender.clone();
+        let u = username_row;
+        let p = password_row;
+        dialog.connect_response(None, move |_, response| {
+            if response == "sign-in" {
+                let username = u.text().to_string();
+                let password = p.text().to_string();
+                if !username.is_empty() && !password.is_empty() {
+                    s.input(AppMsg::FairPlayAuth { username, password });
+                }
+            }
+        });
+
+        dialog.present(Some(parent));
+    }
+
+    pub(super) fn show_fairplay_2fa(
+        &self,
+        parent: &adw::ApplicationWindow,
+        sender: &ComponentSender<Self>,
+        prompt: &str,
+    ) {
+        let dialog = adw::AlertDialog::builder()
+            .heading("Two-Factor Authentication")
+            .body(prompt)
+            .close_response("cancel")
+            .default_response("submit")
+            .build();
+
+        dialog.add_response("cancel", "Cancel");
+        dialog.add_response("submit", "Submit");
+        dialog.set_response_appearance("submit", adw::ResponseAppearance::Suggested);
+
+        let code_row = adw::EntryRow::builder()
+            .title("Verification Code")
+            .build();
+
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .css_classes(["boxed-list"])
+            .build();
+        list.append(&code_row);
+
+        dialog.set_extra_child(Some(&list));
+
+        let s = sender.clone();
+        let c = code_row;
+        dialog.connect_response(None, move |_, response| {
+            if response == "submit" {
+                let code = c.text().to_string();
+                if !code.is_empty() {
+                    s.input(AppMsg::FairPlayChallengeReply(code));
+                }
+            }
+        });
+
+        dialog.present(Some(parent));
+    }
 }
