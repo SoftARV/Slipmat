@@ -55,6 +55,10 @@ pub struct Daemon {
     /// Replaced on every respawn, so everything holding an `Rc<Daemon>` keeps
     /// talking to whichever sidecar is alive now.
     pub sidecar: RefCell<Option<sidecar::Handle>>,
+    /// Which playback backend to use. Read at startup and carried for the
+    /// session: the sidecar still runs for token harvesting even in FairPlay
+    /// mode — it just does not receive playback commands.
+    pub playback_backend: slipmat_core::player::PlaybackBackend,
     pub events: broadcast::Sender<Event>,
     /// Whether the session has been put back since the current sidecar started.
     pub restored: std::cell::Cell<bool>,
@@ -292,6 +296,7 @@ pub async fn run() -> Result<()> {
         wake: tokio::sync::Notify::new(),
         quitting: tokio::sync::Notify::new(),
         mixer: crate::mixer::Mixer::start(),
+        playback_backend: crate::prefs::playback_backend(),
     });
 
     // After the `Rc` exists: MPRIS holds one so a button on a bar can reach the
@@ -1210,6 +1215,8 @@ fn start_window() {
 }
 
 pub(crate) fn route_transport(daemon: &Rc<Daemon>, transport: Transport) {
+    use slipmat_core::player::PlaybackBackend;
+
     if matches!(
         transport,
         Transport::Next | Transport::Previous | Transport::Seek { .. }
@@ -1218,16 +1225,23 @@ pub(crate) fn route_transport(daemon: &Rc<Daemon>, transport: Transport) {
         daemon.resume_at.set(None);
         daemon.restore_start.set(None);
     }
-    // A restored queue has no current item, so MusicKit's `play` does nothing
-    // until the current queue entry has been opened.
-    if matches!(transport, Transport::Play | Transport::PlayPause) && needs_opening(daemon) {
-        let index = daemon.model.borrow().player.queue_position;
-        tracing::info!(index, "nothing is open yet — opening the queue first");
-        daemon.send(Command::ChangeToIndex { index });
-    }
-    if let Some(command) = command_for(transport) {
-        tracing::debug!(cmd = command.name(), "transport");
-        daemon.send(command);
+
+    let use_sidecar = daemon.playback_backend == PlaybackBackend::Sidecar;
+
+    if use_sidecar {
+        // A restored queue has no current item, so MusicKit's `play` does nothing
+        // until the current queue entry has been opened.
+        if matches!(transport, Transport::Play | Transport::PlayPause) && needs_opening(daemon) {
+            let index = daemon.model.borrow().player.queue_position;
+            tracing::info!(index, "nothing is open yet — opening the queue first");
+            daemon.send(Command::ChangeToIndex { index });
+        }
+        if let Some(command) = command_for(transport) {
+            tracing::debug!(cmd = command.name(), "transport");
+            daemon.send(command);
+        }
+    } else {
+        tracing::debug!(?transport, "FairPlay backend: sidecar not sent playback command");
     }
     match transport {
         Transport::SetVolume { volume } => {
@@ -1999,6 +2013,7 @@ mod tests {
             wake: tokio::sync::Notify::new(),
             mixer: None,
             quitting: tokio::sync::Notify::new(),
+            playback_backend: slipmat_core::player::PlaybackBackend::default(),
         })
     }
 
