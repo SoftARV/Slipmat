@@ -12,6 +12,7 @@ mod icons;
 mod input;
 mod instance;
 mod link;
+mod picture;
 mod settings;
 mod state;
 mod theme;

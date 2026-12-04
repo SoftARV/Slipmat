@@ -5679,6 +5679,7 @@ dependencies = [
  "anyhow",
  "futures",
  "gpui",
+ "image",
  "serde",
  "serde_json",
  "slipmat-core",

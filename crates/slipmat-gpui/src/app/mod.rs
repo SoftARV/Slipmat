@@ -90,6 +90,8 @@ pub struct Slipmat {
     seek_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     volume_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     art: Art,
+    /// The background picture as drawn: the scaled copy, once it is made.
+    backdrop: Option<std::path::PathBuf>,
     /// The cover the accent was last taken from.
     accent_for: Option<String>,
     /// Sign out was pressed once; the second press is the one that counts.
@@ -229,7 +231,7 @@ impl Slipmat {
 
         let focus = cx.focus_handle();
         window.focus(&focus);
-        Self {
+        let mut this = Self {
             state: State::default(),
             link,
             focus,
@@ -241,6 +243,7 @@ impl Slipmat {
             seek_bounds: Rc::new(Cell::new(None)),
             volume_bounds: Rc::new(Cell::new(None)),
             art,
+            backdrop: None,
             accent_for: None,
             confirm_sign_out: false,
             row_menu: None,
@@ -252,7 +255,9 @@ impl Slipmat {
             arrival: 0,
             typed: 0,
             asked: 0,
-        }
+        };
+        this.scale_backdrop(cx);
+        this
     }
 
     /// Change the background, keep the choice, and work the accent out again:
@@ -285,6 +290,30 @@ impl Slipmat {
             let _ = this.update(cx, |this, cx| {
                 this.settings.image = Some(path);
                 this.set_background(theme::Background::Image, cx);
+                this.scale_backdrop(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Make the copy of the chosen picture that is drawn, off the window's
+    /// thread. Until it lands, the ground shows alone.
+    pub(super) fn scale_backdrop(&mut self, cx: &mut Context<Self>) {
+        self.backdrop = None;
+        let Some(original) = self.settings.image.clone() else {
+            return;
+        };
+        let scaling = cx
+            .background_executor()
+            .spawn(async move { crate::picture::scaled(&original) });
+        cx.spawn(async move |this, cx| {
+            let scaled = scaling.await;
+            let _ = this.update(cx, |this, cx| {
+                match scaled {
+                    Ok(path) => this.backdrop = Some(path),
+                    Err(err) => eprintln!("slipmat-gpui: no background picture: {err:#}"),
+                }
+                cx.notify();
             });
         })
         .detach();
@@ -775,7 +804,7 @@ impl Slipmat {
     fn backdrop(&self) -> Vec<AnyElement> {
         let mut layers = Vec::new();
         if theme::background() == theme::Background::Image
-            && let Some(path) = self.settings.image.clone()
+            && let Some(path) = self.backdrop.clone()
         {
             layers.push(
                 gpui::img(path)

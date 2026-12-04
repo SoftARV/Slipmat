@@ -362,7 +362,7 @@ impl Slipmat {
     /// What a swatch shows: the picture for `Image`, else a small drawing of
     /// the background's ground, panel and accent.
     fn swatch_face(&self, background: Background) -> AnyElement {
-        match (background, &self.settings.image) {
+        match (background, &self.backdrop) {
             (Background::Image, Some(path)) => gpui::img(path.clone())
                 .size_full()
                 .object_fit(gpui::ObjectFit::Cover)

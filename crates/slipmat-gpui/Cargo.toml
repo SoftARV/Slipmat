@@ -12,6 +12,9 @@ anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 gpui = "0.2.2"
+# The background picture is scaled before gpui sees it; gpui would decode it
+# whole. Already in the tree through gpui and core.
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 # The channel from the daemon's reader thread into gpui's executor: gpui awaits
 # any `Stream`, and `futures`' unbounded one needs no runtime of its own.
 futures = "0.3"
