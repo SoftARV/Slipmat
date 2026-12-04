@@ -5679,6 +5679,7 @@ version = "0.13.0-dev"
 dependencies = [
  "anyhow",
  "cc",
+ "libc",
  "reqwest",
  "thiserror 2.0.19",
  "tokio",

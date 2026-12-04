@@ -13,6 +13,7 @@
 //! got mangled would be absurd.
 
 use relm4::gtk::glib::{self, KeyFile, KeyFileFlags};
+use slipmat_core::player::PlaybackBackend;
 
 const GROUP: &str = "Slipmat";
 
@@ -123,6 +124,8 @@ pub struct Settings {
     /// A pinned row is a playlist you own, and the two id spaces are not
     /// interchangeable — a catalog id 404s against `/me/library`.
     pub pinned_playlists: Vec<String>,
+    /// Which playback backend to use. Defaults to Sidecar (Widevine).
+    pub playback_backend: PlaybackBackend,
 }
 
 /// Separates pins in the ini. KeyFile's own list separator, so a hand-edited
@@ -186,6 +189,7 @@ impl Default for Settings {
             // Nothing pinned until somebody pins something. An app that
             // guesses which playlists matter to you gets it wrong.
             pinned_playlists: Vec::new(),
+            playback_backend: PlaybackBackend::default(),
         }
     }
 }
@@ -255,6 +259,9 @@ impl Settings {
         if let Ok(pinned) = file.string(GROUP, "pinned-playlists") {
             settings.pinned_playlists = parse_pins(&pinned);
         }
+        if let Ok(backend) = file.string(GROUP, "playback-backend") {
+            settings.playback_backend = PlaybackBackend::parse(&backend);
+        }
         tracing::debug!(?settings, "loaded settings");
         settings
     }
@@ -287,6 +294,11 @@ impl Settings {
             GROUP,
             "pinned-playlists",
             &join_pins(&self.pinned_playlists),
+        );
+        file.set_string(
+            GROUP,
+            "playback-backend",
+            self.playback_backend.as_str(),
         );
 
         if let Err(err) = std::fs::create_dir_all(dir) {

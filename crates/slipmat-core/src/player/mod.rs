@@ -28,3 +28,19 @@ pub enum PlaybackBackend {
     /// FairPlay via libhybris: audio plays through a native pipeline.
     FairPlay,
 }
+
+impl PlaybackBackend {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sidecar => "sidecar",
+            Self::FairPlay => "fairplay",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "fairplay" => Self::FairPlay,
+            _ => Self::Sidecar,
+        }
+    }
+}
