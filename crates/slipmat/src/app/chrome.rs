@@ -322,9 +322,6 @@ impl AppModel {
             button.connect_clicked(move |_| sender.input(AppMsg::SignIn));
         }
 
-        // Said before the button is pressed, not after. A browser window
-        // opening out of a native app is alarming when it is a surprise, and
-        // this is the one moment Slipmat cannot hide the web engine.
         let note = gtk::Label::builder()
             .label(
                 "Apple's own sign-in page opens in a separate window, including \

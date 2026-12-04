@@ -2536,11 +2536,22 @@ impl AppModel {
         match (matches!(self.stage, Stage::SignedOut), &self.onboarding) {
             (true, None) => self.onboarding = Some(self.present_onboarding(sender, root)),
             (false, Some(dialog)) => {
-                // `can_close` is false, so it will not go on its own.
                 dialog.force_close();
                 self.onboarding = None;
+                self.maybe_prompt_fairplay_auth(root, sender);
             }
             _ => {}
+        }
+    }
+
+    fn maybe_prompt_fairplay_auth(
+        &self,
+        root: &adw::ApplicationWindow,
+        sender: &ComponentSender<Self>,
+    ) {
+        use slipmat_core::player::PlaybackBackend;
+        if self.settings.playback_backend == PlaybackBackend::FairPlay {
+            self.show_fairplay_login(root, sender);
         }
     }
 
