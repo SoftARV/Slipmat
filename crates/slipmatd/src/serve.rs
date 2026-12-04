@@ -931,14 +931,34 @@ fn answer(
             Some(Event::Queue { items, position })
         }
         Request::JumpTo { index } => {
-            // Nothing pending: there is no new queue to verify against.
+            use slipmat_core::player::PlaybackBackend;
             *daemon.pending_start.borrow_mut() = None;
             daemon.restart_at.borrow_mut().take();
-            daemon.send(Command::ChangeToIndex { index });
-            // Clicking a row is a request to *play* it, and
-            // `changeToMediaAtIndex` only moves the cursor.
-            if !daemon.model.borrow().player.state.is_playing() {
-                daemon.send(Command::Play);
+            match daemon.playback_backend {
+                PlaybackBackend::FairPlay => {
+                    use slipmat_core::player::fairplay::FairPlayCommand;
+                    if let Some(ref fp) = *daemon.fairplay.borrow() {
+                        let model = daemon.model.borrow();
+                        let ids: Vec<String> = model
+                            .player
+                            .queue
+                            .iter()
+                            .filter_map(|item| item.catalog_id.clone())
+                            .collect();
+                        drop(model);
+                        fp.send(FairPlayCommand::SetQueue {
+                            catalog_ids: ids,
+                            start: index,
+                            start_playing: true,
+                        });
+                    }
+                }
+                PlaybackBackend::Sidecar => {
+                    daemon.send(Command::ChangeToIndex { index });
+                    if !daemon.model.borrow().player.state.is_playing() {
+                        daemon.send(Command::Play);
+                    }
+                }
             }
             None
         }
@@ -1054,10 +1074,19 @@ fn answer(
             None
         }
         Request::ClearQueue => {
+            use slipmat_core::player::PlaybackBackend;
             tracing::info!("clearing the queue");
-            daemon.send(Command::ClearQueue);
-            // The mirror follows the sidecar's own event as always (rule 3);
-            // this is the half MusicKit cannot know about.
+            match daemon.playback_backend {
+                PlaybackBackend::FairPlay => {
+                    use slipmat_core::player::fairplay::FairPlayCommand;
+                    if let Some(ref fp) = *daemon.fairplay.borrow() {
+                        fp.send(FairPlayCommand::Stop);
+                    }
+                }
+                PlaybackBackend::Sidecar => {
+                    daemon.send(Command::ClearQueue);
+                }
+            }
             *daemon.last_queue.borrow_mut() = None;
             *daemon.pending_start.borrow_mut() = None;
             daemon.resume_at.set(None);
