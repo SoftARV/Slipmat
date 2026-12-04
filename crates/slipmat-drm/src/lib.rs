@@ -15,6 +15,7 @@
 //! All operations are thread-safe (the C layer serialises on a mutex).
 
 pub mod ffi;
+pub mod hls;
 
 use std::ffi::CString;
 use std::path::Path;
