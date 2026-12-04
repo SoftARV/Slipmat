@@ -14,6 +14,7 @@
 //!
 //! All operations are thread-safe (the C layer serialises on a mutex).
 
+pub mod audio;
 pub mod ffi;
 pub mod hls;
 pub mod pipeline;
