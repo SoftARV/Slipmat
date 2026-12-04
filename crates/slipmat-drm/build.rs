@@ -90,7 +90,10 @@ libhybris_core_so_size:
         .define("android_dlopen", "aml_android_dlopen")
         .define("android_dlsym", "aml_android_dlsym")
         .define("android_dlerror", "aml_android_dlerror")
-        .define("android_update_LD_LIBRARY_PATH", "aml_android_update_LD_LIBRARY_PATH")
+        .define(
+            "android_update_LD_LIBRARY_PATH",
+            "aml_android_update_LD_LIBRARY_PATH",
+        )
         .warnings(false)
         .compile("drm_c");
 
@@ -108,9 +111,7 @@ libhybris_core_so_size:
         .compile("drm_cpp");
 
     // ── Embedded blob assembly ─────────────────────────────────────────
-    cc::Build::new()
-        .file(&asm_path)
-        .compile("drm_blob");
+    cc::Build::new().file(&asm_path).compile("drm_blob");
 
     // ── System libraries ───────────────────────────────────────────────
     println!("cargo::rustc-link-lib=dl");

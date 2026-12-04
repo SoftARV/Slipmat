@@ -37,10 +37,7 @@ pub struct PipelineConfig {
 /// Fetch the HLS manifest for a track and return the parsed CBCS media.
 ///
 /// `adam_id` is the track's catalog ID.
-pub async fn fetch_manifest(
-    config: &PipelineConfig,
-    adam_id: &str,
-) -> Result<(CbcsMedia, String)> {
+pub async fn fetch_manifest(config: &PipelineConfig, adam_id: &str) -> Result<(CbcsMedia, String)> {
     let client = reqwest::Client::new();
 
     // Fetch the master playlist from amp-api.
@@ -51,7 +48,10 @@ pub async fn fetch_manifest(
 
     let master_text = client
         .get(&master_url)
-        .header("Authorization", format!("Bearer {}", config.developer_token))
+        .header(
+            "Authorization",
+            format!("Bearer {}", config.developer_token),
+        )
         .header("Media-User-Token", &config.music_user_token)
         .header("Origin", "https://music.apple.com")
         .send()
@@ -61,8 +61,7 @@ pub async fn fetch_manifest(
         .await
         .context("reading master playlist")?;
 
-    let master = hls::parse_master(&master_text)
-        .context("parsing master playlist")?;
+    let master = hls::parse_master(&master_text).context("parsing master playlist")?;
 
     let variant = hls::select_lossless(&master)
         .ok_or_else(|| anyhow!("no suitable variant in master playlist"))?;
@@ -72,7 +71,10 @@ pub async fn fetch_manifest(
     // Fetch the media playlist.
     let media_text = client
         .get(&variant_url)
-        .header("Authorization", format!("Bearer {}", config.developer_token))
+        .header(
+            "Authorization",
+            format!("Bearer {}", config.developer_token),
+        )
         .header("Media-User-Token", &config.music_user_token)
         .header("Origin", "https://music.apple.com")
         .send()
@@ -82,8 +84,8 @@ pub async fn fetch_manifest(
         .await
         .context("reading media playlist")?;
 
-    let media = hls::parse_cbcs_media(&media_text, &variant_url)
-        .context("parsing CBCS media playlist")?;
+    let media =
+        hls::parse_cbcs_media(&media_text, &variant_url).context("parsing CBCS media playlist")?;
 
     tracing::debug!(
         adam_id,
@@ -134,7 +136,10 @@ pub async fn decrypt_track<W: tokio::io::AsyncWrite + Unpin>(
     let client = reqwest::Client::new();
     let encrypted = client
         .get(&media.file_url)
-        .header("Authorization", format!("Bearer {}", config.developer_token))
+        .header(
+            "Authorization",
+            format!("Bearer {}", config.developer_token),
+        )
         .header("Media-User-Token", &config.music_user_token)
         .header("Origin", "https://music.apple.com")
         .send()
@@ -157,7 +162,10 @@ pub async fn decrypt_track<W: tokio::io::AsyncWrite + Unpin>(
     decrypt_fmp4_fragments(&key_ctx, &mut data)?;
 
     // Step 5: write the decrypted fMP4.
-    output.write_all(&data).await.context("writing decrypted audio")?;
+    output
+        .write_all(&data)
+        .await
+        .context("writing decrypted audio")?;
 
     tracing::info!(adam_id, bytes = data.len(), "track decrypted");
     Ok(())
@@ -203,12 +211,10 @@ fn decrypt_fmp4_fragments(key_ctx: &crate::KeyContext, data: &mut [u8]) -> Resul
 
 /// The default path where FairPlay libraries are stored.
 pub fn default_lib64_dir() -> std::path::PathBuf {
-    let config = std::env::var("XDG_CONFIG_HOME")
-        .unwrap_or_else(|_| {
-            std::env::var("HOME")
-                .map(|h| format!("{h}/.config"))
-                .unwrap_or_else(|_| "/tmp".to_owned())
-        });
-    Path::new(&config)
-        .join("slipmat/drm/rootfs/system/lib64")
+    let config = std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| {
+        std::env::var("HOME")
+            .map(|h| format!("{h}/.config"))
+            .unwrap_or_else(|_| "/tmp".to_owned())
+    });
+    Path::new(&config).join("slipmat/drm/rootfs/system/lib64")
 }

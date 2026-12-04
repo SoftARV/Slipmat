@@ -30,9 +30,7 @@ pub type AuthCallback = Option<
     ) -> i32,
 >;
 
-pub type StateCallback = Option<
-    unsafe extern "C" fn(state: *const c_char, user_data: *mut c_void),
->;
+pub type StateCallback = Option<unsafe extern "C" fn(state: *const c_char, user_data: *mut c_void)>;
 
 unsafe extern "C" {
     pub fn drm_backend_init(lib64_dir: *const c_char) -> i32;
@@ -53,12 +51,7 @@ unsafe extern "C" {
         epoch: *mut u32,
     ) -> *mut c_void;
 
-    pub fn drm_decrypt(
-        ctx: *mut c_void,
-        epoch: u32,
-        data: *mut u8,
-        len: u32,
-    ) -> i32;
+    pub fn drm_decrypt(ctx: *mut c_void, epoch: u32, data: *mut u8, len: u32) -> i32;
 
     pub fn drm_close_key_context(ctx: *mut c_void);
 

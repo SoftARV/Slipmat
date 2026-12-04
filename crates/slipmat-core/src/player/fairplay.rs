@@ -18,11 +18,11 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use tokio::sync::mpsc;
 
-use slipmat_drm::audio::AudioSession;
-pub use slipmat_drm::pipeline::PipelineConfig;
 pub use slipmat_drm::AuthPromptFn;
-use slipmat_drm::pipeline;
 use slipmat_drm::DrmBackend;
+use slipmat_drm::audio::AudioSession;
+use slipmat_drm::pipeline;
+pub use slipmat_drm::pipeline::PipelineConfig;
 
 use super::protocol::{Event, Item, PlaybackState, Queue};
 
@@ -42,7 +42,9 @@ pub enum FairPlayCommand {
     Stop,
     Next,
     Previous,
-    Seek { position_ms: u64 },
+    Seek {
+        position_ms: u64,
+    },
 }
 
 /// The FairPlay playback backend.
@@ -164,7 +166,12 @@ async fn player_loop(
 
                 if start_playing && !queue.is_empty() {
                     play_current(
-                        &drm, &config, &queue, position, &evt_tx, &mut session,
+                        &drm,
+                        &config,
+                        &queue,
+                        position,
+                        &evt_tx,
+                        &mut session,
                         &mut position_tick,
                     )
                     .await;
@@ -179,7 +186,12 @@ async fn player_loop(
                     });
                 } else if !queue.is_empty() {
                     play_current(
-                        &drm, &config, &queue, position, &evt_tx, &mut session,
+                        &drm,
+                        &config,
+                        &queue,
+                        position,
+                        &evt_tx,
+                        &mut session,
                         &mut position_tick,
                     )
                     .await;
@@ -214,7 +226,12 @@ async fn player_loop(
                         s.stop().await;
                     }
                     play_current(
-                        &drm, &config, &queue, position, &evt_tx, &mut session,
+                        &drm,
+                        &config,
+                        &queue,
+                        position,
+                        &evt_tx,
+                        &mut session,
                         &mut position_tick,
                     )
                     .await;
@@ -229,7 +246,12 @@ async fn player_loop(
                         s.stop().await;
                     }
                     play_current(
-                        &drm, &config, &queue, position, &evt_tx, &mut session,
+                        &drm,
+                        &config,
+                        &queue,
+                        position,
+                        &evt_tx,
+                        &mut session,
                         &mut position_tick,
                     )
                     .await;

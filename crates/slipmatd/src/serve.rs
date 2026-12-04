@@ -1393,10 +1393,7 @@ fn fairplay_challenge_reply(daemon: &Rc<Daemon>, code: String) {
 /// Create the FairPlay player when the backend is FairPlay and tokens have
 /// arrived. Called on every token refresh; returns early if the player already
 /// exists or the backend is Sidecar.
-fn maybe_init_fairplay(
-    daemon: &Rc<Daemon>,
-    tokens: &slipmat_core::player::protocol::Tokens,
-) {
+fn maybe_init_fairplay(daemon: &Rc<Daemon>, tokens: &slipmat_core::player::protocol::Tokens) {
     use slipmat_core::player::PlaybackBackend;
     use slipmat_core::player::fairplay::{FairPlayPlayer, PipelineConfig};
 
@@ -1413,8 +1410,7 @@ fn maybe_init_fairplay(
         return;
     };
 
-    let lib64_dir = slipmat_core::paths::config_dir()
-        .map(|d| d.join("drm/rootfs/system/lib64"));
+    let lib64_dir = slipmat_core::paths::config_dir().map(|d| d.join("drm/rootfs/system/lib64"));
     let Some(lib64_dir) = lib64_dir else {
         tracing::warn!("FairPlay: cannot determine library path");
         return;

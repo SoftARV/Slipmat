@@ -195,11 +195,7 @@ fn find_player() -> Result<PlayerInfo> {
     if which("mpv") {
         return Ok(PlayerInfo {
             binary: "mpv".into(),
-            args: vec![
-                "--no-video".into(),
-                "--really-quiet".into(),
-                "-".into(),
-            ],
+            args: vec!["--no-video".into(), "--really-quiet".into(), "-".into()],
         });
     }
 

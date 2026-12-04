@@ -547,13 +547,9 @@ impl AppModel {
 
         let extra = gtk::Box::new(gtk::Orientation::Vertical, 12);
 
-        let username_row = adw::EntryRow::builder()
-            .title("Apple ID")
-            .build();
+        let username_row = adw::EntryRow::builder().title("Apple ID").build();
 
-        let password_row = adw::PasswordEntryRow::builder()
-            .title("Password")
-            .build();
+        let password_row = adw::PasswordEntryRow::builder().title("Password").build();
 
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::None)
@@ -598,9 +594,7 @@ impl AppModel {
         dialog.add_response("submit", "Submit");
         dialog.set_response_appearance("submit", adw::ResponseAppearance::Suggested);
 
-        let code_row = adw::EntryRow::builder()
-            .title("Verification Code")
-            .build();
+        let code_row = adw::EntryRow::builder().title("Verification Code").build();
 
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::None)

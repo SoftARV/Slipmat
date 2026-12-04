@@ -295,11 +295,7 @@ impl Settings {
             "pinned-playlists",
             &join_pins(&self.pinned_playlists),
         );
-        file.set_string(
-            GROUP,
-            "playback-backend",
-            self.playback_backend.as_str(),
-        );
+        file.set_string(GROUP, "playback-backend", self.playback_backend.as_str());
 
         if let Err(err) = std::fs::create_dir_all(dir) {
             tracing::warn!(?err, "could not create config directory");

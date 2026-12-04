@@ -299,10 +299,7 @@ pub enum Request {
     /// [`Event::FairPlayChallenge`], and the client answers with
     /// [`Request::FairPlayChallengeReply`].
     #[serde(rename = "fairplayAuth")]
-    FairPlayAuth {
-        username: String,
-        password: String,
-    },
+    FairPlayAuth { username: String, password: String },
 
     /// Answer a 2FA challenge from FairPlay authentication.
     #[serde(rename = "fairplayChallengeReply")]

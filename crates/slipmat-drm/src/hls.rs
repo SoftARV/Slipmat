@@ -219,8 +219,7 @@ audio.mp4
 #EXT-X-ENDLIST
 "#;
 
-        let media =
-            parse_cbcs_media(text, "https://aod.itunes.apple.com/track/").unwrap();
+        let media = parse_cbcs_media(text, "https://aod.itunes.apple.com/track/").unwrap();
         assert_eq!(media.key_uris.len(), 2);
         assert!(media.key_uris[0].starts_with("skd://"));
         assert_eq!(

@@ -65,11 +65,7 @@ impl DrmBackend {
     /// `lib64_dir` is the path to the directory containing the Android
     /// `.so` files (typically `~/.config/slipmat/drm/rootfs/system/lib64`).
     pub fn init(lib64_dir: &Path) -> Result<Self> {
-        let dir = CString::new(
-            lib64_dir
-                .to_str()
-                .context("lib64_dir is not valid UTF-8")?,
-        )?;
+        let dir = CString::new(lib64_dir.to_str().context("lib64_dir is not valid UTF-8")?)?;
 
         let rc = unsafe { ffi::drm_backend_init(dir.as_ptr()) };
         if rc != ffi::DRM_OK {
@@ -186,9 +182,7 @@ impl DrmBackend {
         let uri = CString::new(key_uri)?;
         let mut epoch: u32 = 0;
 
-        let ctx = unsafe {
-            ffi::drm_open_key_context(adam.as_ptr(), uri.as_ptr(), &mut epoch)
-        };
+        let ctx = unsafe { ffi::drm_open_key_context(adam.as_ptr(), uri.as_ptr(), &mut epoch) };
 
         if ctx.is_null() {
             let detail = last_error().unwrap_or_default();
@@ -252,6 +246,10 @@ fn last_error() -> Option<String> {
     if ptr.is_null() {
         None
     } else {
-        Some(unsafe { std::ffi::CStr::from_ptr(ptr) }.to_string_lossy().into_owned())
+        Some(
+            unsafe { std::ffi::CStr::from_ptr(ptr) }
+                .to_string_lossy()
+                .into_owned(),
+        )
     }
 }

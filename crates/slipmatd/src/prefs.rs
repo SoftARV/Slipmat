@@ -53,10 +53,10 @@ fn update(key: &str, value: &str) {
         .unwrap_or_default();
 
     let entry = format!("{key}={value}");
-    if let Some(pos) = lines.iter().position(|l| {
-        l.split_once('=')
-            .is_some_and(|(k, _)| k.trim() == key)
-    }) {
+    if let Some(pos) = lines
+        .iter()
+        .position(|l| l.split_once('=').is_some_and(|(k, _)| k.trim() == key))
+    {
         lines[pos] = entry;
     } else {
         lines.push(entry);
