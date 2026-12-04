@@ -2021,6 +2021,8 @@ fn random_row(len: usize) -> usize {
 /// worse than an app that does — nobody asked, and it may have been started by
 /// a login script.
 fn restore_session(daemon: &Daemon) {
+    use slipmat_core::player::PlaybackBackend;
+
     let Some(session) = slipmat_core::session::load() else {
         return;
     };
@@ -2031,8 +2033,6 @@ fn restore_session(daemon: &Daemon) {
         position_ms = session.position_ms,
         "restoring the last session"
     );
-    // Sequential: the saved order *is* what was playing, and `start` indexes
-    // into it (#152).
     {
         let mut model = daemon.model.borrow_mut();
         model.player.queue_position = start;
@@ -2042,16 +2042,34 @@ fn restore_session(daemon: &Daemon) {
     daemon
         .resume_at
         .set((session.position_ms > 0).then_some(session.position_ms));
-    daemon.send(Command::SetShuffle { shuffle: false });
-    let wanted = session.songs.get(start).cloned();
-    *daemon.pending_start.borrow_mut() = wanted.clone();
-    *daemon.last_queue.borrow_mut() = Some((session.songs.clone(), wanted));
-    daemon.send(Command::SetQueue {
-        songs: session.songs,
-        start_position: start,
-        start_playing: false,
-        start_time_ms: session.position_ms,
-    });
+
+    match daemon.playback_backend {
+        PlaybackBackend::FairPlay => {
+            use slipmat_core::player::fairplay::FairPlayCommand;
+            if let Some(ref player) = *daemon.fairplay.borrow() {
+                player.send(FairPlayCommand::SetQueue {
+                    catalog_ids: session.songs.clone(),
+                    start,
+                    start_playing: false,
+                });
+            }
+            let wanted = session.songs.get(start).cloned();
+            *daemon.pending_start.borrow_mut() = wanted.clone();
+            *daemon.last_queue.borrow_mut() = Some((session.songs, wanted));
+        }
+        PlaybackBackend::Sidecar => {
+            daemon.send(Command::SetShuffle { shuffle: false });
+            let wanted = session.songs.get(start).cloned();
+            *daemon.pending_start.borrow_mut() = wanted.clone();
+            *daemon.last_queue.borrow_mut() = Some((session.songs.clone(), wanted));
+            daemon.send(Command::SetQueue {
+                songs: session.songs,
+                start_position: start,
+                start_playing: false,
+                start_time_ms: session.position_ms,
+            });
+        }
+    }
 }
 
 fn restore_queue_selection(daemon: &Daemon) {
