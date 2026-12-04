@@ -51,8 +51,7 @@ pub fn parse_master(text: &str) -> Result<MasterPlaylist> {
 
     while let Some(line) = lines.next() {
         let line = line.trim();
-        if line.starts_with("#EXT-X-STREAM-INF:") {
-            let attrs = &line["#EXT-X-STREAM-INF:".len()..];
+        if let Some(attrs) = line.strip_prefix("#EXT-X-STREAM-INF:") {
             let bandwidth = parse_attr(attrs, "BANDWIDTH")
                 .and_then(|v| v.parse::<u64>().ok())
                 .unwrap_or(0);
@@ -86,8 +85,7 @@ pub fn parse_cbcs_media(text: &str, base_url: &str) -> Result<CbcsMedia> {
     for line in text.lines() {
         let line = line.trim();
 
-        if line.starts_with("#EXT-X-KEY:") {
-            let attrs = &line["#EXT-X-KEY:".len()..];
+        if let Some(attrs) = line.strip_prefix("#EXT-X-KEY:") {
             if let Some(uri) = parse_attr(attrs, "URI") {
                 // Strip quotes.
                 let uri = uri.trim_matches('"');
@@ -95,11 +93,8 @@ pub fn parse_cbcs_media(text: &str, base_url: &str) -> Result<CbcsMedia> {
                     key_uris.push(uri.to_owned());
                 }
             }
-        } else if line.starts_with("#EXTINF:") {
-            let duration_str = line["#EXTINF:".len()..]
-                .split(',')
-                .next()
-                .unwrap_or("0");
+        } else if let Some(rest) = line.strip_prefix("#EXTINF:") {
+            let duration_str = rest.split(',').next().unwrap_or("0");
             if let Ok(d) = duration_str.parse::<f64>() {
                 segment_durations.push(d);
             }
@@ -141,10 +136,9 @@ fn parse_attr(attrs: &str, key: &str) -> Option<String> {
     let start = attrs.find(&needle)? + needle.len();
     let rest = &attrs[start..];
 
-    if rest.starts_with('"') {
-        // Quoted value.
-        let end = rest[1..].find('"').map(|i| i + 2)?;
-        Some(rest[1..end - 1].to_owned())
+    if let Some(inner) = rest.strip_prefix('"') {
+        let end = inner.find('"')?;
+        Some(inner[..end].to_owned())
     } else {
         // Unquoted — ends at comma or EOL.
         let end = rest.find(',').unwrap_or(rest.len());

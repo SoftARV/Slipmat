@@ -5667,6 +5667,19 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "slipmat-drm",
+ "thiserror 2.0.19",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "slipmat-drm"
+version = "0.13.0-dev"
+dependencies = [
+ "anyhow",
+ "cc",
+ "reqwest",
  "thiserror 2.0.19",
  "tokio",
  "tracing",
