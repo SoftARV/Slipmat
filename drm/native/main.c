@@ -76,6 +76,7 @@ static inline int hybris_windows_setenv(const char *name, const char *value,
 #include <link.h>
 #endif
 #include <sys/stat.h>
+#include <sys/time.h>
 
 #include "import.h"
 #include "cmdline.h"
