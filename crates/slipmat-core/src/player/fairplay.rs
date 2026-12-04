@@ -24,6 +24,8 @@ use slipmat_drm::DrmBackend;
 
 use super::protocol::{Event, Item, PlaybackState, Queue};
 
+type SharedSession = Arc<AudioSession>;
+
 /// Commands the app sends to the FairPlay player.
 #[derive(Debug)]
 pub enum FairPlayCommand {
@@ -126,7 +128,8 @@ async fn player_loop(
 ) {
     let mut queue: Vec<String> = Vec::new();
     let mut position: usize = 0;
-    let mut session: Option<AudioSession> = None;
+    let mut session: Option<SharedSession> = None;
+    let mut position_tick: Option<tokio::task::JoinHandle<()>> = None;
 
     while let Some(cmd) = cmd_rx.recv().await {
         match cmd {
@@ -135,7 +138,7 @@ async fn player_loop(
                 start,
                 start_playing,
             } => {
-                // Stop any current playback.
+                stop_position_tick(&mut position_tick);
                 if let Some(s) = session.take() {
                     s.stop().await;
                 }
@@ -143,7 +146,6 @@ async fn player_loop(
                 queue = catalog_ids;
                 position = start.min(queue.len().saturating_sub(1));
 
-                // Emit the queue event.
                 let items: Vec<Item> = queue
                     .iter()
                     .map(|id| Item {
@@ -159,28 +161,41 @@ async fn player_loop(
                 }));
 
                 if start_playing && !queue.is_empty() {
-                    play_current(&drm, &config, &queue, position, &evt_tx, &mut session).await;
+                    play_current(
+                        &drm, &config, &queue, position, &evt_tx, &mut session,
+                        &mut position_tick,
+                    )
+                    .await;
                 }
             }
 
             FairPlayCommand::Play => {
-                if session.is_none() && !queue.is_empty() {
-                    play_current(&drm, &config, &queue, position, &evt_tx, &mut session).await;
+                if let Some(ref s) = session {
+                    s.resume().await;
+                    let _ = evt_tx.send(Event::PlaybackState {
+                        state: PlaybackState::Playing,
+                    });
+                } else if !queue.is_empty() {
+                    play_current(
+                        &drm, &config, &queue, position, &evt_tx, &mut session,
+                        &mut position_tick,
+                    )
+                    .await;
                 }
-                let _ = evt_tx.send(Event::PlaybackState {
-                    state: PlaybackState::Playing,
-                });
             }
 
             FairPlayCommand::Pause => {
-                // Subprocess players don't support pause well over stdin.
-                // For now, stop and note the position.
+                if let Some(ref s) = session {
+                    s.pause().await;
+                }
+                stop_position_tick(&mut position_tick);
                 let _ = evt_tx.send(Event::PlaybackState {
                     state: PlaybackState::Paused,
                 });
             }
 
             FairPlayCommand::Stop => {
+                stop_position_tick(&mut position_tick);
                 if let Some(s) = session.take() {
                     s.stop().await;
                 }
@@ -192,29 +207,43 @@ async fn player_loop(
             FairPlayCommand::Next => {
                 if position + 1 < queue.len() {
                     position += 1;
+                    stop_position_tick(&mut position_tick);
                     if let Some(s) = session.take() {
                         s.stop().await;
                     }
-                    play_current(&drm, &config, &queue, position, &evt_tx, &mut session).await;
+                    play_current(
+                        &drm, &config, &queue, position, &evt_tx, &mut session,
+                        &mut position_tick,
+                    )
+                    .await;
                 }
             }
 
             FairPlayCommand::Previous => {
                 if position > 0 {
                     position -= 1;
+                    stop_position_tick(&mut position_tick);
                     if let Some(s) = session.take() {
                         s.stop().await;
                     }
-                    play_current(&drm, &config, &queue, position, &evt_tx, &mut session).await;
+                    play_current(
+                        &drm, &config, &queue, position, &evt_tx, &mut session,
+                        &mut position_tick,
+                    )
+                    .await;
                 }
             }
 
             FairPlayCommand::Seek { .. } => {
-                // Seeking requires a proper audio framework. Not supported
-                // in the subprocess approach.
                 tracing::warn!("seek not supported in FairPlay subprocess mode");
             }
         }
+    }
+}
+
+fn stop_position_tick(handle: &mut Option<tokio::task::JoinHandle<()>>) {
+    if let Some(h) = handle.take() {
+        h.abort();
     }
 }
 
@@ -225,7 +254,8 @@ async fn play_current(
     queue: &[String],
     position: usize,
     evt_tx: &mpsc::UnboundedSender<Event>,
-    session: &mut Option<AudioSession>,
+    session: &mut Option<SharedSession>,
+    position_tick: &mut Option<tokio::task::JoinHandle<()>>,
 ) {
     let adam_id = &queue[position];
 
@@ -233,7 +263,6 @@ async fn play_current(
         state: PlaybackState::Loading,
     });
 
-    // Fetch the manifest.
     let media = match pipeline::fetch_manifest(config, adam_id).await {
         Ok((media, _codecs)) => media,
         Err(e) => {
@@ -246,7 +275,6 @@ async fn play_current(
         }
     };
 
-    // Decrypt the track into memory.
     let mut buf = Vec::new();
     if let Err(e) = pipeline::decrypt_track(drm, config, adam_id, &media, &mut buf).await {
         tracing::error!(?e, adam_id, "decryption failed");
@@ -257,10 +285,10 @@ async fn play_current(
         return;
     }
 
-    // Emit now-playing.
+    let duration_ms = media.duration_ms;
     let item = Item {
         catalog_id: Some(adam_id.clone()),
-        duration_ms: media.duration_ms,
+        duration_ms,
         ..Default::default()
     };
     let _ = evt_tx.send(Event::NowPlaying {
@@ -278,13 +306,36 @@ async fn play_current(
         },
     });
 
-    // Play.
-    match AudioSession::play(buf).await {
+    match AudioSession::play(buf, duration_ms).await {
         Ok(s) => {
             let _ = evt_tx.send(Event::PlaybackState {
                 state: PlaybackState::Playing,
             });
-            *session = Some(s);
+
+            let sess: SharedSession = Arc::new(s);
+
+            // 1 Hz position tick — reports position and detects track end.
+            let tx = evt_tx.clone();
+            let sess_tick = sess.clone();
+            *position_tick = Some(tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    if sess_tick.is_finished() {
+                        let _ = tx.send(Event::PlaybackState {
+                            state: PlaybackState::Completed,
+                        });
+                        break;
+                    }
+                    if sess_tick.is_playing() {
+                        let _ = tx.send(Event::Position {
+                            position_ms: sess_tick.position_ms(),
+                            duration_ms,
+                        });
+                    }
+                }
+            }));
+
+            *session = Some(sess);
         }
         Err(e) => {
             tracing::error!(?e, "audio playback failed");

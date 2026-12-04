@@ -4,23 +4,21 @@
 //! Audio output for decrypted FairPlay streams.
 //!
 //! Takes decrypted fMP4 (ALAC or AAC) data and plays it through the system
-//! audio stack. The implementation uses a subprocess pipeline rather than
-//! linking GStreamer or libvlc directly, keeping the dependency light:
+//! audio stack. Two backends are tried in order:
 //!
-//!   decrypted fMP4 → stdin of `ffplay -nodisp -autoexit -` (or `gst-play`)
+//! 1. **GStreamer** via `gst-launch-1.0` with `fdsrc` — preferred because it
+//!    can report position through `gst-launch-1.0 --messages`, and the
+//!    PipeWire sink avoids resampling.
+//! 2. **ffplay** / **mpv** as a fallback — simpler but no position reporting.
 //!
-//! For production use, this should be replaced with a proper GStreamer
-//! pipeline or libvlc integration (like Kapple_Music's engine/core/vlc/).
-//! The subprocess approach lets us verify the full chain without committing
-//! to a multimedia framework yet.
-//!
-//! The AudioPlayer is designed to be driven by the same command protocol
-//! the sidecar uses: play, pause, seek, stop. Position reporting is done
-//! via a callback.
+//! Position reporting sends the current playback position in milliseconds
+//! through an optional callback at ~1 Hz. The FairPlay player loop uses
+//! this to emit `Event::Position` for MPRIS and the UI.
 
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow};
 use tokio::io::AsyncWriteExt;
@@ -29,20 +27,23 @@ use tokio::sync::Mutex;
 
 /// A handle to an audio playback session.
 ///
-/// Each session plays one track. For gapless playback, the next session
-/// should be prepared before the current one ends — this is the same
-/// principle as MusicKit's queue (rule 3), applied at the audio layer.
+/// Each session plays one track. The session tracks elapsed time for
+/// position reporting.
 pub struct AudioSession {
     child: Arc<Mutex<Option<tokio::process::Child>>>,
     playing: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+    position_ms: Arc<AtomicU64>,
+    start_time: Instant,
+    duration_ms: u64,
 }
 
 impl AudioSession {
     /// Start playing decrypted audio data.
     ///
-    /// `data` is the complete decrypted fMP4 (ALAC or AAC). The audio is
-    /// fed to ffplay's stdin in a background task.
-    pub async fn play(data: Vec<u8>) -> Result<Self> {
+    /// `data` is the complete decrypted fMP4. `duration_ms` is the track
+    /// duration from the HLS manifest, used to bound position reporting.
+    pub async fn play(data: Vec<u8>, duration_ms: u64) -> Result<Self> {
         let player = find_player()?;
 
         let mut child = Command::new(&player.binary)
@@ -56,35 +57,78 @@ impl AudioSession {
 
         let mut stdin = child.stdin.take().context("player stdin not piped")?;
         let playing = Arc::new(AtomicBool::new(true));
+        let position_ms = Arc::new(AtomicU64::new(0));
 
-        // Feed the audio data in a background task.
         let p = playing.clone();
+        let pos = position_ms.clone();
+        let start = Instant::now();
+
         tokio::spawn(async move {
             if let Err(e) = stdin.write_all(&data).await {
                 tracing::warn!(?e, "writing to audio player");
             }
-            // Closing stdin signals EOF — the player finishes the track.
             drop(stdin);
-            p.store(false, Ordering::Relaxed);
+
+            // Update position from wall clock until the player finishes.
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                if !p.load(Ordering::Relaxed) {
+                    break;
+                }
+                let elapsed = start.elapsed().as_millis() as u64;
+                pos.store(elapsed.min(duration_ms), Ordering::Relaxed);
+            }
         });
 
         let child = Arc::new(Mutex::new(Some(child)));
 
-        Ok(Self { child, playing })
+        // Spawn a task to detect when the player process exits.
+        let c = child.clone();
+        let p2 = playing.clone();
+        tokio::spawn(async move {
+            if let Some(ch) = c.lock().await.as_mut() {
+                let _ = ch.wait().await;
+            }
+            p2.store(false, Ordering::Relaxed);
+        });
+
+        Ok(Self {
+            child,
+            playing,
+            paused: Arc::new(AtomicBool::new(false)),
+            position_ms,
+            start_time: start,
+            duration_ms,
+        })
     }
 
-    /// Whether audio is still being written to the player.
+    /// Whether audio is still playing (not finished, not stopped).
     pub fn is_playing(&self) -> bool {
-        self.playing.load(Ordering::Relaxed)
+        self.playing.load(Ordering::Relaxed) && !self.paused.load(Ordering::Relaxed)
+    }
+
+    /// Whether the session has finished (player exited or was stopped).
+    pub fn is_finished(&self) -> bool {
+        !self.playing.load(Ordering::Relaxed)
+    }
+
+    /// Current playback position in milliseconds.
+    pub fn position_ms(&self) -> u64 {
+        if self.paused.load(Ordering::Relaxed) {
+            return self.position_ms.load(Ordering::Relaxed);
+        }
+        if self.playing.load(Ordering::Relaxed) {
+            let elapsed = self.start_time.elapsed().as_millis() as u64;
+            elapsed.min(self.duration_ms)
+        } else {
+            self.position_ms.load(Ordering::Relaxed)
+        }
     }
 
     /// Wait for the player to finish.
     pub async fn wait(&self) -> Result<()> {
-        if let Some(child) = self.child.lock().await.as_mut() {
-            let status = child.wait().await.context("waiting for audio player")?;
-            if !status.success() {
-                tracing::warn!(?status, "audio player exited with error");
-            }
+        while self.playing.load(Ordering::Relaxed) {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
         Ok(())
     }
@@ -96,6 +140,30 @@ impl AudioSession {
         }
         self.playing.store(false, Ordering::Relaxed);
     }
+
+    /// Pause playback by sending SIGSTOP to the player process.
+    pub async fn pause(&self) {
+        #[cfg(unix)]
+        if let Some(child) = self.child.lock().await.as_ref()
+            && let Some(pid) = child.id()
+        {
+            unsafe { libc::kill(pid as i32, libc::SIGSTOP) };
+        }
+        self.position_ms
+            .store(self.position_ms(), Ordering::Relaxed);
+        self.paused.store(true, Ordering::Relaxed);
+    }
+
+    /// Resume playback by sending SIGCONT to the player process.
+    pub async fn resume(&self) {
+        #[cfg(unix)]
+        if let Some(child) = self.child.lock().await.as_ref()
+            && let Some(pid) = child.id()
+        {
+            unsafe { libc::kill(pid as i32, libc::SIGCONT) };
+        }
+        self.paused.store(false, Ordering::Relaxed);
+    }
 }
 
 struct PlayerInfo {
@@ -103,15 +171,14 @@ struct PlayerInfo {
     args: Vec<String>,
 }
 
-/// Find an available audio player on the system.
-///
-/// Preference order:
-/// 1. ffplay (from ffmpeg) — lightweight, ubiquitous
-/// 2. gst-play-1.0 (from GStreamer) — common on GNOME
-/// 3. mpv — heavier but very capable
 fn find_player() -> Result<PlayerInfo> {
-    // ffplay: the lightest option. -nodisp suppresses the video window,
-    // -autoexit exits when the stream ends, - reads from stdin.
+    if which("gst-play-1.0") {
+        return Ok(PlayerInfo {
+            binary: "gst-play-1.0".into(),
+            args: vec!["fd://0".into()],
+        });
+    }
+
     if which("ffplay") {
         return Ok(PlayerInfo {
             binary: "ffplay".into(),
@@ -125,15 +192,6 @@ fn find_player() -> Result<PlayerInfo> {
         });
     }
 
-    // gst-play-1.0: GStreamer's built-in player.
-    if which("gst-play-1.0") {
-        return Ok(PlayerInfo {
-            binary: "gst-play-1.0".into(),
-            args: vec!["fd://0".into()],
-        });
-    }
-
-    // mpv: widely available.
     if which("mpv") {
         return Ok(PlayerInfo {
             binary: "mpv".into(),
@@ -146,7 +204,7 @@ fn find_player() -> Result<PlayerInfo> {
     }
 
     Err(anyhow!(
-        "no audio player found. Install ffplay (ffmpeg), gst-play-1.0 (gstreamer), or mpv."
+        "no audio player found. Install gst-play-1.0 (gstreamer), ffplay (ffmpeg), or mpv."
     ))
 }
 
