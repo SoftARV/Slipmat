@@ -467,6 +467,7 @@ mod tests {
             catalog_id: Some("1".into()),
             favorite: false,
             in_library: false,
+            popular: false,
             library_id: None,
             date_added: String::new(),
             year: String::new(),

@@ -19,8 +19,8 @@ use serde::Deserialize;
 
 use super::types::{
     Album, AlbumAttributes, AlbumResource, Artist, ArtistAttributes, ArtistResource,
-    LibraryArtistResource, Playlist, PlaylistAttributes, RelationshipData, Resource, Response,
-    SongAttributes, SongContainers, Track,
+    LibraryArtistResource, Playlist, PlaylistAttributes, RelationshipData, RelationshipRef,
+    Resource, Response, SongAttributes, SongContainers, Track,
 };
 
 /// What a catalog search turned up. Apple returns each kind in its own array;
@@ -99,9 +99,13 @@ impl Client {
     }
 
     fn get(&self, path: &str) -> reqwest::RequestBuilder {
+        self.get_at(API_BASE, path)
+    }
+
+    fn get_at(&self, base: &str, path: &str) -> reqwest::RequestBuilder {
         let req = self
             .http
-            .get(format!("{API_BASE}{path}"))
+            .get(format!("{base}{path}"))
             .bearer_auth(&self.developer_token)
             // The harvested developer token is ORIGIN-LOCKED. Its JWT payload
             // carries `"root_https_origin": ["apple.com"]`, and the API
@@ -115,6 +119,29 @@ impl Client {
             Some(t) => req.header("Music-User-Token", t.as_str()),
             None => req,
         }
+    }
+
+    /// GET, and once more after a pause if Apple answers 5xx. Its library
+    /// endpoints fail now and then on a request that works a moment later, and
+    /// an error page for that is worse than a short wait.
+    async fn read(&self, base: &str, path: &str, what: &'static str) -> Result<reqwest::Response> {
+        let send = || async {
+            self.get_at(base, path)
+                .send()
+                .await
+                .map_err(Self::transport_error)
+                .context(what)
+        };
+        let mut res = send().await?;
+        if res.status().is_server_error() {
+            tracing::warn!(status = %res.status(), what, "server error; retrying once");
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            res = send().await?;
+        }
+        if !res.status().is_success() {
+            return Err(self.explain(res).await);
+        }
+        Ok(res)
     }
 
     /// As [`Client::get`], for the endpoints that write. Same origin-locked
@@ -644,21 +671,16 @@ impl Client {
     }
 
     async fn lyrics_of(&self, base: &str, kind: &str, catalog_id: &str) -> Result<Option<String>> {
-        let url = format!(
-            "{base}/catalog/{}/songs/{}/{kind}",
+        let path = format!(
+            "/catalog/{}/songs/{}/{kind}",
             self.storefront,
             urlencode(catalog_id)
         );
-        let mut req = self
-            .http
-            .get(&url)
-            .bearer_auth(&self.developer_token)
-            .header("Origin", WEB_ORIGIN)
-            .header("Referer", WEB_REFERER);
-        if let Some(t) = &self.music_user_token {
-            req = req.header("Music-User-Token", t.as_str());
-        }
-        let res = req.send().await.context("fetching lyrics")?;
+        let res = self
+            .get_at(base, &path)
+            .send()
+            .await
+            .context("fetching lyrics")?;
         let status = res.status();
         let host = base
             .trim_start_matches("https://")
@@ -890,29 +912,29 @@ impl Client {
     /// `include=tracks` saves a round trip: the relationship comes back inside
     /// the album resource rather than needing a second call.
     pub async fn album(&self, id: &str) -> Result<(Album, Vec<Track>)> {
-        let resource = self
-            .album_resource(&format!(
-                "/catalog/{}/albums/{id}?include=tracks,library",
-                self.storefront
-            ))
-            .await?;
+        // Only amp-api answers `extend=popularity`; the public host accepts it
+        // and leaves the field out. Measured 2026-12-04.
+        let path = format!(
+            "/catalog/{}/albums/{id}?include=tracks,library&extend=popularity",
+            self.storefront
+        );
+        let resource = match self.album_resource(AMP_BASE, &path).await {
+            Ok(resource) => resource,
+            Err(err) => {
+                tracing::warn!(?err, album = %id, "amp-api album failed; trying the public host");
+                self.album_resource(API_BASE, &path).await?
+            }
+        };
         let tracks = album_tracks(&resource);
+        let popular = tracks.iter().filter(|t| t.popular).count();
+        tracing::debug!(album = %id, tracks = tracks.len(), popular, "catalog album");
         Ok((Album::from(resource.into_album()), tracks))
     }
 
     /// Fetch one album resource, whichever collection it lives in. The catalog
     /// and library responses have the same shape; only the URL differs.
-    async fn album_resource(&self, path: &str) -> Result<AlbumResource> {
-        let res = self
-            .get(path)
-            .send()
-            .await
-            .map_err(Self::transport_error)
-            .context("requesting album")?;
-
-        if !res.status().is_success() {
-            return Err(self.explain(res).await);
-        }
+    async fn album_resource(&self, base: &str, path: &str) -> Result<AlbumResource> {
+        let res = self.read(base, path, "requesting album").await?;
 
         let parsed: Response<AlbumResource> = res.json().await.context("decoding album")?;
         parsed.data.into_iter().next().context("album not found")
@@ -923,17 +945,67 @@ impl Client {
     /// Distinct from [`Client::album`] only in the URL: library ids 404 against
     /// `/catalog`. The response shape is identical, so the parsing is shared.
     pub async fn library_album(&self, id: &str) -> Result<(Album, Vec<Track>)> {
-        let resource = self
-            .album_resource(&format!("/me/library/albums/{id}?include=tracks"))
-            .await?;
+        // The twin is its own request, alongside: `include=catalog` here is
+        // what made Apple answer 500 for every library album.
+        let path = format!("/me/library/albums/{id}?include=tracks");
+        let (resource, twin) =
+            tokio::join!(self.album_resource(API_BASE, &path), self.catalog_twin(id));
+        let resource = resource?;
         let mut tracks = album_tracks(&resource);
         for track in &mut tracks {
             track.in_library = true;
             track.library_id = Some(track.id.0.clone());
         }
+        if let Some(twin) = twin {
+            self.mark_popular(&twin, &mut tracks).await;
+        }
         let mut album = Album::from(resource.into_album());
         album.library = true;
         Ok((album, tracks))
+    }
+
+    /// The catalog id of a library album, or `None` for an upload, a delisted
+    /// album, or a request that failed: all of which only cost the dots.
+    async fn catalog_twin(&self, id: &str) -> Option<String> {
+        let path = format!("/me/library/albums/{id}/catalog");
+        let twin = match self.read(API_BASE, &path, "requesting catalog twin").await {
+            Ok(res) => res
+                .json::<Response<RelationshipRef>>()
+                .await
+                .map_err(Into::into),
+            Err(err) => Err(err),
+        };
+        match twin {
+            Ok(twin) => twin.data.into_iter().next().map(|r| r.id),
+            Err(err) => {
+                tracing::warn!(?err, album = %id, "no catalog twin for library album");
+                None
+            }
+        }
+    }
+
+    /// Borrow the catalog twin's popularity for a library album, whose own
+    /// tracks never carry it.
+    async fn mark_popular(&self, twin: &str, tracks: &mut [Track]) {
+        let popular: Vec<String> = match self.album(twin).await {
+            Ok((_, catalog)) => catalog
+                .into_iter()
+                .filter(|t| t.popular)
+                .filter_map(|t| t.catalog_id)
+                .collect(),
+            Err(err) => {
+                tracing::warn!(?err, %twin, "no popularity for library album");
+                return;
+            }
+        };
+        for track in tracks.iter_mut() {
+            track.popular = track
+                .catalog_id
+                .as_ref()
+                .is_some_and(|id| popular.contains(id));
+        }
+        let matched = tracks.iter().filter(|t| t.popular).count();
+        tracing::debug!(%twin, popular = popular.len(), matched, "library album");
     }
 
     /// One artist from the user's library, with the albums they saved.
@@ -983,15 +1055,8 @@ impl Client {
     /// above, where a first page of albums is better than none.
     async fn library_pageless_albums(&self, path: &str) -> Result<Vec<Album>> {
         let res = self
-            .get(path)
-            .send()
-            .await
-            .map_err(Self::transport_error)
-            .context("requesting library artist albums")?;
-
-        if !res.status().is_success() {
-            return Err(self.explain(res).await);
-        }
+            .read(API_BASE, path, "requesting library artist albums")
+            .await?;
 
         let parsed: Response<Resource<AlbumAttributes>> =
             res.json().await.context("decoding library artist albums")?;
@@ -1012,16 +1077,7 @@ impl Client {
 
     /// As [`Client::album_resource`], for artists.
     async fn artist_resource(&self, path: &str) -> Result<ArtistResource> {
-        let res = self
-            .get(path)
-            .send()
-            .await
-            .map_err(Self::transport_error)
-            .context("requesting artist")?;
-
-        if !res.status().is_success() {
-            return Err(self.explain(res).await);
-        }
+        let res = self.read(API_BASE, path, "requesting artist").await?;
 
         let parsed: Response<ArtistResource> = res.json().await.context("decoding artist")?;
         parsed.data.into_iter().next().context("artist not found")

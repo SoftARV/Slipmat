@@ -485,6 +485,15 @@ Both numbers came from a counter left in `all_library_songs`, which still logs
 honours before anyone measured; the counter stays so the next question is
 settled the same way.
 
+**A catalog album's tracks carry `popularity` with `extend=popularity`, on
+`amp-api.music.apple.com` only** — the public host answers the same request
+200 and drops the field, which is what the first attempt shipped against.
+Undocumented, 0 to 1 within the album, its most played song exactly 1. It is
+what music.apple.com's dot beside a track number is drawn from. Measured
+2026-12-04 over seven albums: 0.70 never had a dot and 0.76 always did, so
+`Track::popular` cuts at 0.75 and the true line is somewhere in between.
+Library albums are untried.
+
 Library membership is the same shape of fact: a track that came from
 `/me/library/…` is in the library by definition, so `Track::in_library` is set
 by the client method that fetched it — never guessed from the id.

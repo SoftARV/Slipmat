@@ -1563,13 +1563,15 @@ fn search(daemon: &Rc<Daemon>, query: String, filter: CatalogFilter, offset: usi
 
     let daemon = daemon.clone();
     tokio::task::spawn_local(async move {
+        let started = std::time::Instant::now();
         let found = client
             .search(&query, filter.types(), catalog::CATALOG_LIMIT, offset)
             .await;
+        let ms = started.elapsed().as_millis();
         match found {
             Ok(results) => {
                 let (entries, paged) = catalog::catalog_rows(filter, results, offset == 0);
-                tracing::info!(%query, ?filter, offset, rows = entries.len(), "searched");
+                tracing::info!(%query, ?filter, offset, rows = entries.len(), ms, "searched");
                 daemon.publish(Event::Results {
                     query,
                     entries,
@@ -1679,6 +1681,7 @@ fn open_page(daemon: &Rc<Daemon>, kind: PageKind, id: String) {
 
     let daemon = daemon.clone();
     tokio::task::spawn_local(async move {
+        let started = std::time::Instant::now();
         // **An artist page is their albums, not their tracks**, which is why
         // this is not one call with a different id. Catalog and library are
         // separate for the other reason: the two id spaces are not
@@ -1719,13 +1722,17 @@ fn open_page(daemon: &Rc<Daemon>, kind: PageKind, id: String) {
             }
         };
 
+        let ms = started.elapsed().as_millis();
         match fetched {
-            Ok((header, entries)) => daemon.publish(Event::Page {
-                kind,
-                id,
-                header,
-                entries,
-            }),
+            Ok((header, entries)) => {
+                tracing::info!(?kind, %id, rows = entries.len(), ms, "page opened");
+                daemon.publish(Event::Page {
+                    kind,
+                    id,
+                    header,
+                    entries,
+                })
+            }
             Err(err) => {
                 tracing::warn!(?err, %id, "opening a page failed");
                 daemon.publish(Event::Error {
@@ -2021,6 +2028,7 @@ mod tests {
                 year: String::new(),
                 favorite: false,
                 in_library: true,
+                popular: false,
                 library_id: None,
                 id: TrackId(title.into()),
                 catalog_id: Some(title.into()),
@@ -2262,6 +2270,7 @@ mod tests {
             year: String::new(),
             favorite: false,
             in_library: true,
+            popular: false,
             library_id: Some("old-library-id".into()),
             id: TrackId("old-library-id".into()),
             catalog_id: Some("old-catalog-id".into()),

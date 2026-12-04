@@ -33,6 +33,10 @@ pub struct Track {
     /// Already saved to the library, so "Add to Library" is not offered for it.
     /// Set by the client method that fetched it, never guessed.
     pub in_library: bool,
+    /// Among the album's most played, as Apple Music marks with a dot. Only
+    /// a catalog album asked with `extend=popularity` can say so.
+    #[serde(default)]
+    pub popular: bool,
     /// The `i.…` id this track has **inside the library**, when it has one.
     ///
     /// Separate from `id` because a catalog row can be in the library too, and
@@ -389,7 +393,14 @@ pub(crate) struct SongAttributes {
     /// request. Absent on catalog songs.
     #[serde(default)]
     pub in_favorites: bool,
+    /// Undocumented, and only with `extend=popularity`: 0 to 1 within the
+    /// album, its most played song exactly 1.
+    pub popularity: Option<f64>,
 }
+
+/// Where music.apple.com starts drawing the dot. Measured over seven albums:
+/// 0.70 never had one and 0.76 always did, so the exact line is unknown.
+const POPULAR_FROM: f64 = 0.75;
 
 /// How Apple says "here is what to actually play".
 ///
@@ -560,6 +571,7 @@ impl From<Resource<SongAttributes>> for Track {
             date_added: String::new(),
             release_date: String::new(),
             in_favorites: false,
+            popularity: None,
             artist_name: String::new(),
             album_name: String::new(),
             duration_in_millis: 0,
@@ -580,6 +592,7 @@ impl From<Resource<SongAttributes>> for Track {
             date_added: attrs.date_added,
             favorite: attrs.in_favorites,
             in_library: membership.unwrap_or(false),
+            popular: attrs.popularity.is_some_and(|p| p >= POPULAR_FROM),
             library_id,
             year: attrs.release_date.chars().take(4).collect(),
             title: attrs.name,
@@ -625,6 +638,7 @@ mod tests {
             year: "2024".into(),
             favorite,
             in_library: true,
+            popular: false,
             library_id: None,
             id: TrackId("i.a".into()),
             catalog_id: Some("1".into()),
@@ -858,6 +872,20 @@ mod tests {
         assert!(track.in_library);
         assert_eq!(track.library_id.as_deref(), Some("i.RBrxxaLS1BA3Jv5"));
         assert_eq!(track.id.0, "282559791", "the catalog id stays the id");
+    }
+
+    #[test]
+    fn popular_is_the_top_of_the_album_not_any_score() {
+        // From Hybrid Theory: "One Step Closer" at 0.69 has no dot on
+        // music.apple.com, "In the End" at 1.0 does.
+        let popular = |attrs: &str| {
+            let json = format!(r#"{{"id": "1", "attributes": {{"name": "x"{attrs}}}}}"#);
+            Track::from(serde_json::from_str::<Resource<SongAttributes>>(&json).unwrap()).popular
+        };
+        assert!(popular(r#", "popularity": 1"#));
+        assert!(popular(r#", "popularity": 0.76"#));
+        assert!(!popular(r#", "popularity": 0.69"#));
+        assert!(!popular(""), "not asked is not popular");
     }
 
     #[test]

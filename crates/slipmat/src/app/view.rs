@@ -592,6 +592,7 @@ mod tests {
             album: album.into(),
             favorite: false,
             in_library: false,
+            popular: false,
             library_id: None,
             date_added: added.into(),
             year: year.into(),

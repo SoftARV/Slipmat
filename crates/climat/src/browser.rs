@@ -768,6 +768,7 @@ mod tests {
             year: String::new(),
             favorite: false,
             in_library: true,
+            popular: false,
             library_id: None,
             id: TrackId(String::from("l.1")),
             catalog_id: id.map(String::from),

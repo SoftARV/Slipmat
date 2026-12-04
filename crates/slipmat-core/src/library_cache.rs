@@ -144,6 +144,7 @@ mod tests {
             year: "2024".into(),
             favorite: true,
             in_library: true,
+            popular: false,
             library_id: Some("i.AbCd".into()),
             id: TrackId("i.AbCd".into()),
             catalog_id: Some("1440857781".into()),

@@ -142,6 +142,7 @@ mod tests {
             year: String::new(),
             favorite: false,
             in_library: true,
+            popular: false,
             library_id: None,
             id: TrackId(title.into()),
             catalog_id: Some(title.into()),
