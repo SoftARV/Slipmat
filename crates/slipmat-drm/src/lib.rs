@@ -1,0 +1,187 @@
+// SPDX-FileCopyrightText: 2026 Miguel Rincon
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! FairPlay DRM bridge for Slipmat.
+//!
+//! Safe Rust wrappers around the C DRM bridge (`drm/drm_bridge.h`), which
+//! loads Apple's Android FairPlay libraries through an embedded hybris
+//! linker. The bridge handles:
+//!
+//! - Initialisation (loading the Android libraries)
+//! - Authentication (Apple ID + optional 2FA)
+//! - Per-track key context management
+//! - CBCS decryption of HLS audio segments
+//!
+//! All operations are thread-safe (the C layer serialises on a mutex).
+
+pub mod ffi;
+
+use std::ffi::CString;
+use std::path::Path;
+
+use anyhow::{Context, Result, anyhow};
+
+#[derive(Debug, thiserror::Error)]
+pub enum DrmError {
+    #[error("DRM backend not initialised")]
+    NotReady,
+    #[error("DRM initialisation failed: {0}")]
+    Init(String),
+    #[error("library loading failed: {0}")]
+    Load(String),
+    #[error("authentication failed: {0}")]
+    Auth(String),
+    #[error("key context failed: {0}")]
+    Key(String),
+    #[error("decryption failed: {0}")]
+    Decrypt(String),
+    #[error("stale key context — reopen it")]
+    StaleContext,
+    #[error("FairPlay recovery in progress")]
+    Recovery,
+}
+
+/// A handle to the FairPlay DRM backend.
+///
+/// There is one backend per process. `init` must be called before anything
+/// else; `authenticate` before any decryption. The backend is shut down
+/// when this handle is dropped.
+pub struct DrmBackend {
+    _private: (),
+}
+
+impl DrmBackend {
+    /// Initialise the DRM backend by loading the FairPlay libraries.
+    ///
+    /// `lib64_dir` is the path to the directory containing the Android
+    /// `.so` files (typically `~/.config/slipmat/drm/rootfs/system/lib64`).
+    pub fn init(lib64_dir: &Path) -> Result<Self> {
+        let dir = CString::new(
+            lib64_dir
+                .to_str()
+                .context("lib64_dir is not valid UTF-8")?,
+        )?;
+
+        let rc = unsafe { ffi::drm_backend_init(dir.as_ptr()) };
+        if rc != ffi::DRM_OK {
+            let detail = last_error().unwrap_or_default();
+            return Err(anyhow!(DrmError::Init(detail)));
+        }
+
+        tracing::info!(path = %lib64_dir.display(), "DRM backend initialised");
+        Ok(Self { _private: () })
+    }
+
+    /// Authenticate with Apple's FairPlay backend.
+    ///
+    /// `device_info` is the Android device identification string.
+    /// `username` and `password` are Apple ID credentials.
+    pub fn authenticate(
+        &self,
+        device_info: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<()> {
+        let dev = CString::new(device_info)?;
+        let user = CString::new(username)?;
+        let pass = CString::new(password)?;
+
+        let rc = unsafe {
+            ffi::drm_authenticate(
+                dev.as_ptr(),
+                user.as_ptr(),
+                pass.as_ptr(),
+                None,
+                std::ptr::null_mut(),
+                None,
+                std::ptr::null_mut(),
+            )
+        };
+
+        if rc != ffi::DRM_OK {
+            let detail = last_error().unwrap_or_default();
+            return Err(anyhow!(DrmError::Auth(detail)));
+        }
+
+        tracing::info!("DRM authentication succeeded");
+        Ok(())
+    }
+
+    /// Open a decryption context for a track.
+    ///
+    /// `adam_id` is the track's catalog ID. `key_uri` is the `skd://` URI
+    /// from the HLS manifest's `#EXT-X-KEY` tag.
+    pub fn open_key_context(&self, adam_id: &str, key_uri: &str) -> Result<KeyContext> {
+        let adam = CString::new(adam_id)?;
+        let uri = CString::new(key_uri)?;
+        let mut epoch: u32 = 0;
+
+        let ctx = unsafe {
+            ffi::drm_open_key_context(adam.as_ptr(), uri.as_ptr(), &mut epoch)
+        };
+
+        if ctx.is_null() {
+            let detail = last_error().unwrap_or_default();
+            return Err(anyhow!(DrmError::Key(detail)));
+        }
+
+        Ok(KeyContext { ctx, epoch })
+    }
+
+    /// Whether the backend is initialised and authenticated.
+    pub fn is_ready(&self) -> bool {
+        unsafe { ffi::drm_is_ready() != 0 }
+    }
+}
+
+impl Drop for DrmBackend {
+    fn drop(&mut self) {
+        tracing::info!("shutting down DRM backend");
+        unsafe { ffi::drm_shutdown() };
+    }
+}
+
+/// A per-track decryption context. Decrypt CBCS data with `decrypt()`.
+///
+/// Dropped when the track changes or when no longer needed.
+pub struct KeyContext {
+    ctx: *mut std::ffi::c_void,
+    epoch: u32,
+}
+
+// The C layer serialises on a mutex, so this is safe across threads.
+unsafe impl Send for KeyContext {}
+unsafe impl Sync for KeyContext {}
+
+impl KeyContext {
+    /// Decrypt `data` in place. The length is rounded down to whole
+    /// 16-byte AES blocks.
+    pub fn decrypt(&self, data: &mut [u8]) -> Result<()> {
+        let len = data.len().min(u32::MAX as usize) as u32;
+        let rc = unsafe { ffi::drm_decrypt(self.ctx, self.epoch, data.as_mut_ptr(), len) };
+
+        match rc {
+            ffi::DRM_OK => Ok(()),
+            ffi::DRM_ERR_STALE_CONTEXT => Err(anyhow!(DrmError::StaleContext)),
+            _ => {
+                let detail = last_error().unwrap_or_default();
+                Err(anyhow!(DrmError::Decrypt(detail)))
+            }
+        }
+    }
+}
+
+impl Drop for KeyContext {
+    fn drop(&mut self) {
+        unsafe { ffi::drm_close_key_context(self.ctx) };
+    }
+}
+
+fn last_error() -> Option<String> {
+    let ptr = unsafe { ffi::drm_last_error() };
+    if ptr.is_null() {
+        None
+    } else {
+        Some(unsafe { std::ffi::CStr::from_ptr(ptr) }.to_string_lossy().into_owned())
+    }
+}
