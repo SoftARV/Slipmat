@@ -101,8 +101,19 @@ impl FairPlayPlayer {
     }
 
     /// Authenticate with Apple's FairPlay backend.
-    pub fn authenticate(&self, device_info: &str, username: &str, password: &str) -> Result<()> {
-        self.drm.authenticate(device_info, username, password)
+    ///
+    /// `auth_cb` is called when Apple requests a 2FA verification code.
+    /// It receives the prompt type (e.g. "2fa") and must return the code,
+    /// or `None` to cancel authentication.
+    pub fn authenticate(
+        &self,
+        device_info: &str,
+        username: &str,
+        password: &str,
+        auth_cb: Option<slipmat_drm::AuthPromptFn>,
+    ) -> Result<()> {
+        self.drm
+            .authenticate(device_info, username, password, auth_cb)
     }
 }
 

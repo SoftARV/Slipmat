@@ -24,6 +24,12 @@ use std::path::Path;
 
 use anyhow::{Context, Result, anyhow};
 
+/// A synchronous callback for interactive authentication prompts (e.g. 2FA).
+///
+/// Receives the prompt type (e.g. "2fa") and returns the user's reply,
+/// or `None` to cancel.
+pub type AuthPromptFn = Box<dyn Fn(&str) -> Option<String> + Send>;
+
 #[derive(Debug, thiserror::Error)]
 pub enum DrmError {
     #[error("DRM backend not initialised")]
@@ -79,27 +85,88 @@ impl DrmBackend {
     ///
     /// `device_info` is the Android device identification string.
     /// `username` and `password` are Apple ID credentials.
+    /// `auth_cb` is called when Apple requests a 2FA code — it receives
+    /// the prompt type (e.g. "2fa") and must return the user's reply,
+    /// or `None` to cancel.
     pub fn authenticate(
         &self,
         device_info: &str,
         username: &str,
         password: &str,
+        auth_cb: Option<AuthPromptFn>,
     ) -> Result<()> {
         let dev = CString::new(device_info)?;
         let user = CString::new(username)?;
         let pass = CString::new(password)?;
+
+        // The C callback is synchronous and blocking: it is called on the
+        // thread that runs hybris_fairplay_init. We store the Rust closure
+        // in a Box and pass a pointer to it as user_data.
+        struct CallbackState {
+            cb: AuthPromptFn,
+        }
+
+        unsafe extern "C" fn auth_trampoline(
+            prompt: *const std::os::raw::c_char,
+            reply_buf: *mut std::os::raw::c_char,
+            reply_size: usize,
+            user_data: *mut std::ffi::c_void,
+        ) -> i32 {
+            if user_data.is_null() || reply_buf.is_null() || reply_size == 0 {
+                return -1;
+            }
+            let state = unsafe { &*(user_data as *const CallbackState) };
+            let prompt_str = if prompt.is_null() {
+                ""
+            } else {
+                unsafe { std::ffi::CStr::from_ptr(prompt) }
+                    .to_str()
+                    .unwrap_or("")
+            };
+
+            match (state.cb)(prompt_str) {
+                Some(reply) => {
+                    let bytes = reply.as_bytes();
+                    let copy_len = bytes.len().min(reply_size - 1);
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            bytes.as_ptr(),
+                            reply_buf as *mut u8,
+                            copy_len,
+                        );
+                        *reply_buf.add(copy_len) = 0;
+                    }
+                    0
+                }
+                None => -1,
+            }
+        }
+
+        let (cb_fn, cb_ptr): (ffi::AuthCallback, *mut std::ffi::c_void) = match auth_cb {
+            Some(cb) => {
+                let state = Box::new(CallbackState { cb });
+                let ptr = Box::into_raw(state) as *mut std::ffi::c_void;
+                (Some(auth_trampoline), ptr)
+            }
+            None => (None, std::ptr::null_mut()),
+        };
 
         let rc = unsafe {
             ffi::drm_authenticate(
                 dev.as_ptr(),
                 user.as_ptr(),
                 pass.as_ptr(),
-                None,
-                std::ptr::null_mut(),
+                cb_fn,
+                cb_ptr,
                 None,
                 std::ptr::null_mut(),
             )
         };
+
+        // Reclaim the callback state if we allocated one.
+        if !cb_ptr.is_null() {
+            let _ = unsafe { Box::from_raw(cb_ptr as *mut CallbackState) };
+        }
 
         if rc != ffi::DRM_OK {
             let detail = last_error().unwrap_or_default();
