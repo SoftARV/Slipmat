@@ -29,3 +29,9 @@ CLAUDE.local.md
 # FairPlay DRM libraries, fetched on demand by scripts/fetch-fairplay-libs.sh.
 # These are Apple's proprietary binaries and must not be committed.
 /drm/rootfs/
+
+# Hybris binary blobs (libhybris-core.so, q.so), fetched by
+# scripts/fetch-hybris-blobs.sh. Not committed — they're third-party binaries.
+/drm/embedded_blobs/*.so
+/drm/embedded_blobs/*.o
+/drm/embedded_blobs/*.S
