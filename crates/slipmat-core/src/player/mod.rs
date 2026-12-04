@@ -4,6 +4,7 @@
 //! Playback: the sidecar contract, the child's lifetime, and our mirror of its
 //! state. Nothing here draws anything.
 
+pub mod fairplay;
 pub mod protocol;
 pub mod sidecar;
 pub mod state;
