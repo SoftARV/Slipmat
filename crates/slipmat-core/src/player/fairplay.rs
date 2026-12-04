@@ -45,6 +45,20 @@ pub enum FairPlayCommand {
     Seek {
         position_ms: u64,
     },
+    /// Add tracks to the queue. `next` inserts right after the current track.
+    Enqueue {
+        catalog_ids: Vec<String>,
+        next: bool,
+    },
+    /// Remove one track by its position in the queue.
+    RemoveFromQueue {
+        index: usize,
+    },
+    /// Move a track within the queue.
+    MoveInQueue {
+        from: usize,
+        to: usize,
+    },
 }
 
 /// The FairPlay playback backend.
@@ -261,8 +275,63 @@ async fn player_loop(
             FairPlayCommand::Seek { .. } => {
                 tracing::warn!("seek not supported in FairPlay subprocess mode");
             }
+
+            FairPlayCommand::Enqueue { catalog_ids, next } => {
+                let insert_at = if next { position + 1 } else { queue.len() };
+                let insert_at = insert_at.min(queue.len());
+                for (i, id) in catalog_ids.into_iter().enumerate() {
+                    queue.insert(insert_at + i, id);
+                }
+                emit_queue(&queue, position, &evt_tx);
+            }
+
+            FairPlayCommand::RemoveFromQueue { index } => {
+                if index < queue.len() && index != position {
+                    queue.remove(index);
+                    if index < position {
+                        position -= 1;
+                    }
+                    emit_queue(&queue, position, &evt_tx);
+                }
+            }
+
+            FairPlayCommand::MoveInQueue { from, to } => {
+                if from < queue.len() && to < queue.len() && from != to {
+                    let id = queue.remove(from);
+                    let to = if to > from { to - 1 } else { to };
+                    queue.insert(to, id);
+                    // Track the current position through the move.
+                    if from == position {
+                        position = to;
+                    } else if from < position && to >= position {
+                        position -= 1;
+                    } else if from > position && to <= position {
+                        position += 1;
+                    }
+                    emit_queue(&queue, position, &evt_tx);
+                }
+            }
         }
     }
+}
+
+fn emit_queue(
+    queue: &[String],
+    position: usize,
+    evt_tx: &mpsc::UnboundedSender<Event>,
+) {
+    let items: Vec<Item> = queue
+        .iter()
+        .map(|id| Item {
+            catalog_id: Some(id.clone()),
+            ..Default::default()
+        })
+        .collect();
+    let _ = evt_tx.send(Event::Queue(Queue {
+        reason: super::protocol::QueueChange::Items,
+        position: position as i64,
+        items,
+    }));
 }
 
 fn stop_position_tick(handle: &mut Option<tokio::task::JoinHandle<()>>) {

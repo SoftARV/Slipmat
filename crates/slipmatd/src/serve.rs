@@ -1029,8 +1029,7 @@ fn answer(
             None
         }
         Request::Enqueue { ids, next } => {
-            // Filtered, because a dead id rejects the whole insert the same way
-            // it rejects a whole queue.
+            use slipmat_core::player::PlaybackBackend;
             let dead = daemon.model.borrow().dead_ids.clone();
             let songs: Vec<String> = ids.into_iter().filter(|id| !dead.contains(id)).collect();
             if songs.is_empty() {
@@ -1039,19 +1038,28 @@ fn answer(
                 });
             }
             tracing::info!(count = songs.len(), next, "enqueueing");
-            daemon.send(if next {
-                Command::PlayNext { songs }
-            } else {
-                Command::PlayLater { songs }
-            });
+            match daemon.playback_backend {
+                PlaybackBackend::FairPlay => {
+                    use slipmat_core::player::fairplay::FairPlayCommand;
+                    if let Some(ref fp) = *daemon.fairplay.borrow() {
+                        fp.send(FairPlayCommand::Enqueue {
+                            catalog_ids: songs,
+                            next,
+                        });
+                    }
+                }
+                PlaybackBackend::Sidecar => {
+                    daemon.send(if next {
+                        Command::PlayNext { songs }
+                    } else {
+                        Command::PlayLater { songs }
+                    });
+                }
+            }
             None
         }
         Request::RemoveFromQueue { index } => {
-            // **MusicKit will not remove the track it is playing**, and says
-            // nothing when asked to: `queue.remove(current)` returns, fires no
-            // event, and leaves the queue as it was. Measured on a five-track
-            // queue — index 3 removed, index 0 did not, no error either time.
-            // Silence would look like the click missed.
+            use slipmat_core::player::PlaybackBackend;
             let model = daemon.model.borrow();
             if index == model.player.queue_position && !model.player.queue.is_empty() {
                 return Some(Event::Error {
@@ -1059,17 +1067,38 @@ fn answer(
                 });
             }
             drop(model);
-            daemon.send(Command::RemoveFromQueue { index });
+            match daemon.playback_backend {
+                PlaybackBackend::FairPlay => {
+                    use slipmat_core::player::fairplay::FairPlayCommand;
+                    if let Some(ref fp) = *daemon.fairplay.borrow() {
+                        fp.send(FairPlayCommand::RemoveFromQueue { index });
+                    }
+                }
+                PlaybackBackend::Sidecar => {
+                    daemon.send(Command::RemoveFromQueue { index });
+                }
+            }
             None
         }
         Request::MoveInQueue { from, to } => {
-            // Optimistic, like the GTK client's drag: the mirror moves now and
-            // MusicKit's echo confirms it, so a client redrawing from the next
-            // snapshot does not see the row spring back.
-            if daemon.model.borrow_mut().player.move_item(from, to) {
-                daemon.send(Command::MoveInQueue { from, to });
-                let (items, position) = daemon.model.borrow().queue();
-                return Some(Event::Queue { items, position });
+            use slipmat_core::player::PlaybackBackend;
+            match daemon.playback_backend {
+                PlaybackBackend::FairPlay => {
+                    use slipmat_core::player::fairplay::FairPlayCommand;
+                    if let Some(ref fp) = *daemon.fairplay.borrow() {
+                        fp.send(FairPlayCommand::MoveInQueue { from, to });
+                    }
+                    daemon.model.borrow_mut().player.move_item(from, to);
+                    let (items, position) = daemon.model.borrow().queue();
+                    return Some(Event::Queue { items, position });
+                }
+                PlaybackBackend::Sidecar => {
+                    if daemon.model.borrow_mut().player.move_item(from, to) {
+                        daemon.send(Command::MoveInQueue { from, to });
+                        let (items, position) = daemon.model.borrow().queue();
+                        return Some(Event::Queue { items, position });
+                    }
+                }
             }
             None
         }
