@@ -59,6 +59,10 @@ pub struct Daemon {
     /// session: the sidecar still runs for token harvesting even in FairPlay
     /// mode — it just does not receive playback commands.
     pub playback_backend: slipmat_core::player::PlaybackBackend,
+    /// The FairPlay player, when the backend is FairPlay and tokens have
+    /// arrived. `None` otherwise, including while the sidecar is still
+    /// harvesting the first set of tokens.
+    pub fairplay: RefCell<Option<slipmat_core::player::fairplay::FairPlayPlayer>>,
     pub events: broadcast::Sender<Event>,
     /// Whether the session has been put back since the current sidecar started.
     pub restored: std::cell::Cell<bool>,
@@ -297,6 +301,7 @@ pub async fn run() -> Result<()> {
         quitting: tokio::sync::Notify::new(),
         mixer: crate::mixer::Mixer::start(),
         playback_backend: crate::prefs::playback_backend(),
+        fairplay: RefCell::new(None),
     });
 
     // After the `Rc` exists: MPRIS holds one so a button on a bar can reach the
@@ -703,6 +708,7 @@ fn on_event(daemon: &Rc<Daemon>, event: PlayerEvent) {
             // A lookup held back for want of a token can go now. Cheap when
             // there is none: it returns at once for a track already looked up.
             fetch_lyrics(daemon);
+            maybe_init_fairplay(daemon, tokens);
         }
         _ => {}
     }
@@ -1240,8 +1246,30 @@ pub(crate) fn route_transport(daemon: &Rc<Daemon>, transport: Transport) {
             tracing::debug!(cmd = command.name(), "transport");
             daemon.send(command);
         }
+    } else if let Some(ref fp) = *daemon.fairplay.borrow() {
+        use slipmat_core::player::fairplay::FairPlayCommand;
+        match transport {
+            Transport::Play => fp.send(FairPlayCommand::Play),
+            Transport::Pause => fp.send(FairPlayCommand::Pause),
+            Transport::PlayPause => {
+                if daemon.model.borrow().player.state.is_playing() {
+                    fp.send(FairPlayCommand::Pause);
+                } else {
+                    fp.send(FairPlayCommand::Play);
+                }
+            }
+            Transport::Next => fp.send(FairPlayCommand::Next),
+            Transport::Previous => fp.send(FairPlayCommand::Previous),
+            Transport::Seek { position_ms } => {
+                fp.send(FairPlayCommand::Seek { position_ms });
+            }
+            Transport::SetShuffle { .. }
+            | Transport::SetRepeat { .. }
+            | Transport::SetAutoplay { .. }
+            | Transport::SetVolume { .. } => {}
+        }
     } else {
-        tracing::debug!(?transport, "FairPlay backend: sidecar not sent playback command");
+        tracing::debug!(?transport, "FairPlay backend: player not ready yet");
     }
     match transport {
         Transport::SetVolume { volume } => {
@@ -1261,6 +1289,92 @@ pub(crate) fn route_transport(daemon: &Rc<Daemon>, transport: Transport) {
             daemon.publish_snapshot();
         }
         Transport::SetAutoplay { autoplay } => crate::prefs::set_autoplay(autoplay),
+        _ => {}
+    }
+}
+
+/// Create the FairPlay player when the backend is FairPlay and tokens have
+/// arrived. Called on every token refresh; returns early if the player already
+/// exists or the backend is Sidecar.
+fn maybe_init_fairplay(
+    daemon: &Rc<Daemon>,
+    tokens: &slipmat_core::player::protocol::Tokens,
+) {
+    use slipmat_core::player::PlaybackBackend;
+    use slipmat_core::player::fairplay::{FairPlayPlayer, PipelineConfig};
+
+    if daemon.playback_backend != PlaybackBackend::FairPlay {
+        return;
+    }
+    if daemon.fairplay.borrow().is_some() {
+        // Update the tokens on the existing player's config if needed.
+        return;
+    }
+
+    let Some(music_user_token) = &tokens.music_user_token else {
+        tracing::debug!("FairPlay: waiting for music user token");
+        return;
+    };
+
+    let lib64_dir = slipmat_core::paths::config_dir()
+        .map(|d| d.join("drm/rootfs/system/lib64"));
+    let Some(lib64_dir) = lib64_dir else {
+        tracing::warn!("FairPlay: cannot determine library path");
+        return;
+    };
+
+    if !lib64_dir.exists() {
+        tracing::warn!(
+            path = %lib64_dir.display(),
+            "FairPlay: Android libraries not found — run scripts/fetch-fairplay-libs.sh"
+        );
+        return;
+    }
+
+    let config = PipelineConfig {
+        developer_token: tokens.developer_token.clone(),
+        music_user_token: music_user_token.clone(),
+        storefront: tokens.storefront.clone(),
+    };
+
+    match FairPlayPlayer::new(lib64_dir, config) {
+        Ok((player, mut evt_rx)) => {
+            tracing::info!("FairPlay player initialised");
+            *daemon.fairplay.borrow_mut() = Some(player);
+
+            let d = daemon.clone();
+            tokio::task::spawn_local(async move {
+                while let Some(event) = evt_rx.recv().await {
+                    fold_fairplay_event(&d, event);
+                }
+                tracing::info!("FairPlay event stream ended");
+            });
+        }
+        Err(err) => {
+            tracing::error!(%err, "FairPlay player failed to initialise");
+            daemon.publish(Event::Error {
+                detail: format!("FairPlay init failed: {err:#}"),
+            });
+        }
+    }
+}
+
+/// Translate a FairPlay player event into the daemon's model and publish it.
+fn fold_fairplay_event(daemon: &Rc<Daemon>, event: PlayerEvent) {
+    daemon.model.borrow_mut().player.apply(&event);
+    match &event {
+        PlayerEvent::PlaybackState { .. }
+        | PlayerEvent::NowPlaying { .. }
+        | PlayerEvent::Queue(_)
+        | PlayerEvent::Position { .. } => {
+            daemon.publish_snapshot();
+        }
+        PlayerEvent::Error { code, detail } => {
+            tracing::warn!(code, detail, "FairPlay error");
+            daemon.publish(Event::Error {
+                detail: detail.clone(),
+            });
+        }
         _ => {}
     }
 }
@@ -1792,15 +1906,30 @@ fn play(daemon: &Daemon, ids: &[String], index: usize, start: Start) {
         start_id.clone()
     };
     *daemon.last_queue.borrow_mut() = Some((songs.clone(), start_id));
-    if let Some(shuffle) = start.mode(true) {
-        daemon.send(Command::SetShuffle { shuffle });
+
+    use slipmat_core::player::PlaybackBackend;
+    if daemon.playback_backend == PlaybackBackend::FairPlay {
+        if let Some(ref fp) = *daemon.fairplay.borrow() {
+            use slipmat_core::player::fairplay::FairPlayCommand;
+            fp.send(FairPlayCommand::SetQueue {
+                catalog_ids: songs,
+                start: position,
+                start_playing: true,
+            });
+        } else {
+            tracing::warn!("FairPlay backend selected but player not ready");
+        }
+    } else {
+        if let Some(shuffle) = start.mode(true) {
+            daemon.send(Command::SetShuffle { shuffle });
+        }
+        daemon.send(Command::SetQueue {
+            songs,
+            start_position: position,
+            start_playing: true,
+            start_time_ms: 0,
+        });
     }
-    daemon.send(Command::SetQueue {
-        songs,
-        start_position: position,
-        start_playing: true,
-        start_time_ms: 0,
-    });
 }
 
 /// A row to open a shuffle on.
@@ -2014,6 +2143,7 @@ mod tests {
             mixer: None,
             quitting: tokio::sync::Notify::new(),
             playback_backend: slipmat_core::player::PlaybackBackend::default(),
+            fairplay: RefCell::new(None),
         })
     }
 

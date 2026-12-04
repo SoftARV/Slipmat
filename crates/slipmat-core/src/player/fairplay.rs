@@ -19,7 +19,8 @@ use anyhow::{Context, Result};
 use tokio::sync::mpsc;
 
 use slipmat_drm::audio::AudioSession;
-use slipmat_drm::pipeline::{self, PipelineConfig};
+pub use slipmat_drm::pipeline::PipelineConfig;
+use slipmat_drm::pipeline;
 use slipmat_drm::DrmBackend;
 
 use super::protocol::{Event, Item, PlaybackState, Queue};
