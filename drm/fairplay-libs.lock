@@ -1,0 +1,43 @@
+# Apple's Android FairPlay libraries, fetched at install time.
+#
+# These are Apple's own binaries for Android, downloaded from the wrapper
+# project (https://github.com/WorldObservationLog/wrapper). They cannot be
+# redistributed, so they are fetched on the user's machine and checked
+# against the SHA-256 hashes below.
+#
+# Regenerate with: scripts/fetch-fairplay-libs.sh --update-lock
+#
+# Format: sha256  filename
+# Source: WorldObservationLog/wrapper @ 2fd7e0eaef081f93cf687428b965674937832ba4
+#         Kapy2003/wrapper            @ 7402034f56dc63e34cea41fb93149d5a6e7c295e
+
+SOURCE_PRIMARY=https://raw.githubusercontent.com/WorldObservationLog/wrapper/2fd7e0eaef081f93cf687428b965674937832ba4/rootfs/system/lib64
+SOURCE_FALLBACK=https://raw.githubusercontent.com/Kapy2003/wrapper/7402034f56dc63e34cea41fb93149d5a6e7c295e/rootfs/system/lib64
+
+# Core FairPlay libraries
+libCoreFP.so
+libCoreADI.so
+libCoreLSKD.so
+libstoreservicescore.so
+libandroidappmusic.so
+
+# Apple frameworks
+libCoreFoundation.so
+libdaapkit.so
+libmedialibrarycore.so
+libmediaplatform.so
+
+# Runtime dependencies (Android bionic-compatible)
+libBlocksRuntime.so
+libc++_shared.so
+libc.so
+libcurl.so
+libdispatch.so
+libicudata_sv_apple.so
+libicui18n_sv_apple.so
+libicuuc_sv_apple.so
+liblog.so
+libm.so
+libstdc++.so
+libxml2.so
+libz.so

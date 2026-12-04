@@ -25,3 +25,7 @@ packaging/flatpak/.flatpak-cargo-generator.py
 *.flatpak
 
 CLAUDE.local.md
+
+# FairPlay DRM libraries, fetched on demand by scripts/fetch-fairplay-libs.sh.
+# These are Apple's proprietary binaries and must not be committed.
+/drm/rootfs/
