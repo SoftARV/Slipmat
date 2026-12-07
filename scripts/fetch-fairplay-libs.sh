@@ -118,9 +118,11 @@ if [[ $failed -gt 0 ]]; then
     exit 1
 fi
 
-# ── Build Android stub .so files ────────────────────────────────────────
-# Apple's libraries link against libandroid.so, libOpenSLES.so and libdl.so
-# but never call into them. These empty stubs satisfy the linker.
+# ── Build the libdl.so stub ────────────────────────────────────────────
+# libCoreFP.so has a versioned dependency (verneed) on libdl.so with a LIBC
+# version node.  On a real Android device the linker provides this internally;
+# here we build a minimal stub with SYSV hash tables, a SONAME, and the
+# version node — the three things the Android linker (q.so) checks.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 STUBS_DIR="$SCRIPT_DIR/../drm/stubs"
 
@@ -128,17 +130,12 @@ build_stubs() {
     local cc="${CC:-gcc}"
     local changed=0
 
-    for stub in libandroid.so libOpenSLES.so; do
-        if [[ ! -f "$DEST_DIR/$stub" ]]; then
-            "$cc" -shared -x c -o "$DEST_DIR/$stub" "$STUBS_DIR/empty_stub.c" 2>/dev/null
-            echo "Built stub: $stub"
-            changed=$((changed + 1))
-        fi
-    done
-
     if [[ ! -f "$DEST_DIR/libdl.so" ]]; then
-        "$cc" -shared -x c -Wl,--version-script="$STUBS_DIR/libdl.map" \
-            -o "$DEST_DIR/libdl.so" "$STUBS_DIR/empty_stub.c" 2>/dev/null
+        echo "char aml_empty_stub;" | \
+            "$cc" -shared -fPIC -nostdlib -O2 \
+            -Wl,--hash-style=both -Wl,-soname,"libdl.so" \
+            -Wl,--version-script="$STUBS_DIR/libdl.map" \
+            -x c - -o "$DEST_DIR/libdl.so" 2>/dev/null
         echo "Built stub: libdl.so (with LIBC version node)"
         changed=$((changed + 1))
     fi

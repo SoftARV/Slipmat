@@ -105,6 +105,10 @@ impl SearchInput {
         }
     }
 
+    pub fn text(&self) -> &str {
+        self.editor.text()
+    }
+
     pub fn set_placeholder(&mut self, text: impl Into<SharedString>) {
         self.placeholder = text.into();
     }

@@ -16,6 +16,7 @@
 
 pub mod audio;
 pub mod ffi;
+mod fmp4;
 pub mod hls;
 pub mod pipeline;
 
@@ -23,6 +24,14 @@ use std::ffi::CString;
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow};
+
+/// Account info returned by the DRM backend after authentication.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct AccountInfo {
+    pub storefront_id: String,
+    pub dev_token: String,
+    pub music_token: String,
+}
 
 /// A synchronous callback for interactive authentication prompts (e.g. 2FA).
 ///
@@ -58,6 +67,10 @@ pub enum DrmError {
 pub struct DrmBackend {
     _private: (),
 }
+
+// The C layer serialises all operations on a mutex.
+unsafe impl Send for DrmBackend {}
+unsafe impl Sync for DrmBackend {}
 
 impl DrmBackend {
     /// Initialise the DRM backend by loading the FairPlay libraries.
@@ -173,6 +186,31 @@ impl DrmBackend {
         Ok(())
     }
 
+    /// Sign in from the session Apple's library kept on disk last time,
+    /// asking nobody: no password, and no 2FA prompt to answer. Fails when
+    /// there is no session yet, or it has expired.
+    pub fn resume(&self, device_info: &str) -> Result<()> {
+        let dev = CString::new(device_info)?;
+        // Null credentials are what tells the library to use its own session.
+        let rc = unsafe {
+            ffi::drm_authenticate(
+                dev.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                None,
+                std::ptr::null_mut(),
+                None,
+                std::ptr::null_mut(),
+            )
+        };
+        if rc != ffi::DRM_OK {
+            let detail = last_error().unwrap_or_default();
+            return Err(anyhow!(DrmError::Auth(detail)));
+        }
+        tracing::info!("DRM session resumed without a password");
+        Ok(())
+    }
+
     /// Open a decryption context for a track.
     ///
     /// `adam_id` is the track's catalog ID. `key_uri` is the `skd://` URI
@@ -195,6 +233,44 @@ impl DrmBackend {
     /// Whether the backend is initialised and authenticated.
     pub fn is_ready(&self) -> bool {
         unsafe { ffi::drm_is_ready() != 0 }
+    }
+
+    /// Ask Apple for a new playback lease. Blocks on a round trip.
+    pub fn renew_lease(&self) -> Result<()> {
+        if unsafe { ffi::drm_renew_lease() } != 0 {
+            let detail = last_error().unwrap_or_default();
+            return Err(anyhow::anyhow!("renewing the playback lease failed: {detail}"));
+        }
+        Ok(())
+    }
+
+    /// Get the HLS m3u8 URL for a track by its Adam ID.
+    pub fn get_m3u8(&self, adam_id: u64) -> Result<String> {
+        let ptr = unsafe { ffi::drm_get_m3u8(adam_id as std::os::raw::c_ulong) };
+        if ptr.is_null() {
+            let detail = last_error().unwrap_or_default();
+            return Err(anyhow::anyhow!("get_m3u8 failed: {detail}"));
+        }
+        let s = unsafe { std::ffi::CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe { libc::free(ptr as *mut std::ffi::c_void) };
+        Ok(s)
+    }
+
+    /// Get the authenticated account info (storefront, dev token, music token).
+    pub fn get_account(&self) -> Result<AccountInfo> {
+        let ptr = unsafe { ffi::drm_get_account() };
+        if ptr.is_null() {
+            let detail = last_error().unwrap_or_default();
+            return Err(anyhow::anyhow!("get_account failed: {detail}"));
+        }
+        let s = unsafe { std::ffi::CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe { libc::free(ptr as *mut std::ffi::c_void) };
+        let info: AccountInfo = serde_json::from_str(&s)?;
+        Ok(info)
     }
 }
 

@@ -543,6 +543,8 @@ fn on_key(key: KeyEvent, link: &link::Link, app: &mut App) -> bool {
             app.message = Some(Notice::bad("Reordering lives in the queue — press 6"))
         }
 
+        KeyCode::Char('c') if app.pane == Pane::Account => app.cycle_quality(link),
+
         KeyCode::Char('d') if app.pane == Pane::Queue => link.send(Request::RemoveFromQueue {
             index: app.queue.cursor,
         }),
@@ -832,6 +834,22 @@ impl App {
         }));
     }
 
+    /// `c` on Account: the next rendition, from the next track on.
+    fn cycle_quality(&mut self, link: &link::Link) {
+        use slipmat_core::player::fairplay::Quality;
+        let Some(now) = self.snap.quality else {
+            self.message = Some(Notice::bad("This player offers no choice of quality"));
+            return;
+        };
+        let at = Quality::ALL.iter().position(|q| *q == now).unwrap_or(0);
+        let quality = Quality::ALL[(at + 1) % Quality::ALL.len()];
+        link.send(Request::Transport(Transport::SetQuality { quality }));
+        self.message = Some(Notice::good(format!(
+            "Quality: {} — from the next track",
+            quality.label()
+        )));
+    }
+
     /// Put a whole album or playlist in the queue: what `J` and `L` add to
     /// the single-song `j` and `l`, on a page.
     fn enqueue_page(&mut self, link: &link::Link, next: bool) {
@@ -1071,7 +1089,9 @@ impl App {
             }
             // The daemon refuses things — removing the track it is playing is
             // the one that will be hit most. Saying so is rule 4's job.
-            Event::FairPlayChallenge { .. } | Event::FairPlayAuthResult { .. } => {}
+            Event::FairPlayAuthNeeded
+            | Event::FairPlayChallenge { .. }
+            | Event::FairPlayAuthResult { .. } => {}
             Event::Error { detail } => {
                 // A recent list that will not come stops saying it is coming.
                 if let Showing::Recent { loading: true } = self.browser.showing {

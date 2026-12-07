@@ -114,6 +114,9 @@ pub struct Slipmat {
     /// them so only the latest one's timer clears it.
     saying: Option<String>,
     said: u64,
+    fp_username: gpui::Entity<SearchInput>,
+    fp_password: gpui::Entity<SearchInput>,
+    fp_code: gpui::Entity<SearchInput>,
 }
 
 /// How long a page may take before it says it is not coming.
@@ -229,6 +232,41 @@ impl Slipmat {
         })
         .detach();
 
+        let fp_username = cx.new(|cx| {
+            let mut input = SearchInput::new(cx);
+            input.set_placeholder("Apple ID");
+            input
+        });
+        let fp_password = cx.new(|cx| {
+            let mut input = SearchInput::new(cx);
+            input.set_placeholder("Password");
+            input
+        });
+        let fp_code = cx.new(|cx| {
+            let mut input = SearchInput::new(cx);
+            input.set_placeholder("Verification code");
+            input
+        });
+
+        cx.subscribe_in(&fp_username, window, |this, _, event, _, cx| {
+            if let SearchEvent::Submitted(_) = event {
+                this.fairplay_submit(cx);
+            }
+        })
+        .detach();
+        cx.subscribe_in(&fp_password, window, |this, _, event, _, cx| {
+            if let SearchEvent::Submitted(_) = event {
+                this.fairplay_submit(cx);
+            }
+        })
+        .detach();
+        cx.subscribe_in(&fp_code, window, |this, _, event, _, cx| {
+            if let SearchEvent::Submitted(_) = event {
+                this.fairplay_submit_code(cx);
+            }
+        })
+        .detach();
+
         let focus = cx.focus_handle();
         window.focus(&focus);
         let mut this = Self {
@@ -251,6 +289,9 @@ impl Slipmat {
             said: 0,
             settings,
             leaving: None,
+            fp_username,
+            fp_password,
+            fp_code,
             arriving: motion::Way::Across,
             arrival: 0,
             typed: 0,
@@ -395,6 +436,28 @@ impl Slipmat {
 
     fn transport(&self, transport: Transport) {
         self.send(Request::Transport(transport));
+    }
+
+    fn fairplay_submit(&mut self, cx: &mut Context<Self>) {
+        let username = self.fp_username.read(cx).text().to_owned();
+        let password = self.fp_password.read(cx).text().to_owned();
+        if username.is_empty() || password.is_empty() {
+            return;
+        }
+        self.state.fairplay_authenticating = true;
+        self.state.fairplay_error = None;
+        self.send(Request::FairPlayAuth { username, password });
+        cx.notify();
+    }
+
+    fn fairplay_submit_code(&mut self, cx: &mut Context<Self>) {
+        let code = self.fp_code.read(cx).text().to_owned();
+        if code.is_empty() {
+            return;
+        }
+        self.state.fairplay_challenge = None;
+        self.send(Request::FairPlayChallengeReply { code });
+        cx.notify();
     }
 
     /// Go to a place in the sidebar: the page on screen leaves first.
@@ -711,6 +774,7 @@ impl Render for Slipmat {
             (Stage::Broken { detail }, _) => {
                 notice(format!("Playback unavailable: {detail}"), None, cx)
             }
+            _ if self.state.fairplay_needed => self.fairplay_auth_page(cx),
             _ => match self.state.place {
                 Place::Lyrics => self.lyrics_page(window, cx),
                 Place::Queue => self.queue_page(window, cx),

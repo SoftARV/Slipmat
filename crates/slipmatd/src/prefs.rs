@@ -13,6 +13,7 @@
 use std::path::PathBuf;
 
 use slipmat_core::player::PlaybackBackend;
+use slipmat_core::player::fairplay::Quality;
 
 fn file() -> Option<PathBuf> {
     Some(slipmat_core::paths::config_dir()?.join("slipmatd.ini"))
@@ -33,6 +34,17 @@ pub fn playback_backend() -> PlaybackBackend {
     read_file()
         .and_then(|text| read(&text, "playback-backend").map(PlaybackBackend::parse))
         .unwrap_or_default()
+}
+
+/// The FairPlay rendition last chosen. Lossless when nothing was.
+pub fn quality() -> Quality {
+    read_file()
+        .and_then(|text| read(&text, "quality").and_then(Quality::parse))
+        .unwrap_or_default()
+}
+
+pub fn set_quality(quality: Quality) {
+    update("quality", quality.as_str());
 }
 
 pub fn set_autoplay(on: bool) {

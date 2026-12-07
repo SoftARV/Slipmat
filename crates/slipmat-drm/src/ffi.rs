@@ -60,4 +60,9 @@ unsafe extern "C" {
     pub fn drm_last_error() -> *const c_char;
 
     pub fn drm_is_ready() -> i32;
+
+    pub fn drm_get_m3u8(adam_id: std::os::raw::c_ulong) -> *mut c_char;
+    pub fn drm_renew_lease() -> i32;
+
+    pub fn drm_get_account() -> *mut c_char;
 }

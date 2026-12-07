@@ -208,7 +208,7 @@ static int drm_lib_init_impl(const drm_lib_config_t *cfg)
      * namespace already opened by the backend rather than reloading it. */
     if (cfg->lib64_dir && cfg->lib64_dir[0]) {
         setenv("HYBRIS_ANDROID_LIB64", cfg->lib64_dir, 1);
-        if (hybris_init_libs(cfg->lib64_dir) != 0) {
+            if (hybris_init_libs(cfg->lib64_dir) != 0) {
             g_init_result = -1;
             pthread_mutex_unlock(&g_init_mutex);
             return -1;
@@ -441,6 +441,18 @@ void drm_lib_shutdown(void)
     g_drm_auth_cb  = NULL;
     g_drm_state_cb = NULL;
     pthread_mutex_unlock(&g_init_mutex);
+}
+
+/* ── drm_lib_renew_lease ────────────────────────────────────────────────────*/
+
+/* Apple can let a lease lapse without the end-of-lease callback ever firing;
+ * keys opened after that decrypt only the shared prefetch part of a track. */
+int drm_lib_renew_lease(void)
+{
+    extern void refresh_decrypt_ctx(void);
+    extern int is_preshare_ctx_ready(void);
+    refresh_decrypt_ctx();
+    return is_preshare_ctx_ready() ? 0 : -1;
 }
 
 /* ── drm_lib_get_m3u8 ───────────────────────────────────────────────────────*/

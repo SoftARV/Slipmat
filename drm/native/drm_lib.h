@@ -99,6 +99,10 @@ int drm_lib_decrypt_itun(unsigned long adam_id, uint8_t *sample,
 /* drm_lib_is_recovery_active — 1 if lease recovery is in progress. */
 int drm_lib_is_recovery_active(void);
 
+/* drm_lib_renew_lease — ask Apple for a new playback lease and rebuild the
+ * key contexts. 0 once a decrypt context is ready again. */
+int drm_lib_renew_lease(void);
+
 /* Verbose wrapper tracing (init checkpoints, per-key and per-asset details),
  * printed only when the ADAM_DRM_DEBUG environment variable is set. */
 int drm_lib_debug_enabled(void);

@@ -237,6 +237,12 @@ int hybris_backend_init(
     embedded_set_hook_callback(hybris_libc_shim_hook);
 #endif
 
+    /* Tell the Android linker where to find .so files. The env var alone
+     * is read during linker init, but android_dlopen may still need the
+     * path set through the API after the core is loaded. */
+    if (lib64_dir && lib64_dir[0])
+        embedded_update_ld_library_path(lib64_dir);
+
     /*
      * Wire android_dlopen/dlsym to the embedded loader wrappers.
      * Signatures are identical to the raw hybris exports, so no casts needed.
@@ -334,7 +340,6 @@ int hybris_fairplay_init(const char *base_dir, const char *device_info,
 {
     if (!g_hybris.initialized || !g_hybris.appmusic_available) return -1;
     if (g_hybris.fairplay_inited) {
-        /* Already initialized — if new credentials are supplied, log in now. */
         if (username && password)
             return aml_lib_login_guarded(username, password);
         return 0;
@@ -404,4 +409,35 @@ int hybris_backend_decrypt(void *ctx, unsigned epoch, uint8_t *data, uint32_t le
         ret = drm_lib_decrypt(ctx, data, whole);
     pthread_mutex_unlock(&g_fp_call_mutex);
     return ret;
+}
+
+/* ── M3U8 / account ────────────────────────────────────────────────────────*/
+
+extern char *drm_lib_get_m3u8(unsigned long adam_id);
+extern char *drm_lib_get_account(void);
+
+/* Not under g_fp_call_mutex: the refresh takes it itself. */
+int hybris_renew_lease(void)
+{
+    extern int drm_lib_renew_lease(void);
+    if (!g_hybris.fairplay_inited) return -1;
+    return drm_lib_renew_lease();
+}
+
+char *hybris_get_m3u8(unsigned long adam_id)
+{
+    if (!g_hybris.fairplay_inited) return NULL;
+    pthread_mutex_lock(&g_fp_call_mutex);
+    char *url = drm_lib_get_m3u8(adam_id);
+    pthread_mutex_unlock(&g_fp_call_mutex);
+    return url;
+}
+
+char *hybris_get_account(void)
+{
+    if (!g_hybris.fairplay_inited) return NULL;
+    pthread_mutex_lock(&g_fp_call_mutex);
+    char *json = drm_lib_get_account();
+    pthread_mutex_unlock(&g_fp_call_mutex);
+    return json;
 }

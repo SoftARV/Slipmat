@@ -49,6 +49,8 @@ pub struct PlayerState {
     pub autoplay: bool,
     /// The bitrate streaming now, in kbps, when the sidecar can tell.
     pub quality_kbps: Option<u32>,
+    /// What `quality_kbps` is a bitrate of — `ALAC`, `AAC` — when known.
+    pub quality_codec: Option<String>,
     /// When `position_ms` was last set, so the UI can interpolate between the
     /// sidecar's coarse `playbackTimeDidChange` ticks without lying when paused.
     last_tick: Option<Instant>,
@@ -123,8 +125,9 @@ impl PlayerState {
                 self.apply_queue(queue);
                 true
             }
-            Event::Quality { kbps, .. } => {
+            Event::Quality { kbps, flavor } => {
                 self.quality_kbps = *kbps;
+                self.quality_codec.clone_from(flavor);
                 false
             }
             _ => false,

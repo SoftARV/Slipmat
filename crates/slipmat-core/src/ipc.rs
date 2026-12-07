@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use crate::sort::SortBy;
 
 use crate::entry::Entry;
+use crate::player::fairplay::Quality;
 use crate::player::protocol::{Item, RepeatMode};
 use crate::queue::Start;
 
@@ -460,6 +461,11 @@ pub enum Transport {
     SetAutoplay {
         autoplay: bool,
     },
+    /// Which rendition the FairPlay player streams, from the next track on.
+    /// Kept by the daemon as a preference. The web player has no such choice.
+    SetQuality {
+        quality: Quality,
+    },
 }
 
 /// Daemon → client.
@@ -560,6 +566,11 @@ pub enum Event {
     #[serde(rename = "libraryRefreshing")]
     LibraryRefreshing { refreshing: bool },
 
+    /// The FairPlay backend initialised and needs authentication. The client
+    /// should show a login dialog and send [`Request::FairPlayAuth`].
+    #[serde(rename = "fairplayAuthNeeded")]
+    FairPlayAuthNeeded,
+
     /// FairPlay needs a 2FA code. The client shows a dialog and answers with
     /// [`Request::FairPlayChallengeReply`].
     #[serde(rename = "fairplayChallenge")]
@@ -648,6 +659,14 @@ pub struct Snapshot {
     /// is asked for, 64 when it is not. Absent when the sidecar cannot tell.
     #[serde(default)]
     pub quality_kbps: Option<u32>,
+    /// `ALAC`, `AAC`, `HE-AAC`: what `quality_kbps` is a bitrate of, when the
+    /// player says.
+    #[serde(default)]
+    pub quality_codec: Option<String>,
+    /// The rendition chosen, when the player offers a choice — the FairPlay
+    /// player does, the web player does not.
+    #[serde(default)]
+    pub quality: Option<Quality>,
     pub can_previous: bool,
 }
 

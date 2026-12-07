@@ -211,3 +211,46 @@ const char *drm_last_error(void) {
 int drm_is_ready(void) {
     return g_initialised && g_authenticated;
 }
+
+char *drm_get_m3u8(unsigned long adam_id) {
+    pthread_mutex_lock(&g_mutex);
+    if (!g_initialised || !g_authenticated) {
+        set_error("backend not ready");
+        pthread_mutex_unlock(&g_mutex);
+        return NULL;
+    }
+    char *url = hybris_get_m3u8(adam_id);
+    pthread_mutex_unlock(&g_mutex);
+    if (!url)
+        set_error("failed to get m3u8 for %lu", adam_id);
+    return url;
+}
+
+int drm_renew_lease(void) {
+    pthread_mutex_lock(&g_mutex);
+    int ready = g_initialised && g_authenticated;
+    pthread_mutex_unlock(&g_mutex);
+    if (!ready) {
+        set_error("backend not ready");
+        return -1;
+    }
+    /* Outside g_mutex: a renewal is a round trip to Apple. */
+    int rc = hybris_renew_lease();
+    if (rc != 0)
+        set_error("Apple did not grant a new playback lease");
+    return rc;
+}
+
+char *drm_get_account(void) {
+    pthread_mutex_lock(&g_mutex);
+    if (!g_initialised || !g_authenticated) {
+        set_error("backend not ready");
+        pthread_mutex_unlock(&g_mutex);
+        return NULL;
+    }
+    char *json = hybris_get_account();
+    pthread_mutex_unlock(&g_mutex);
+    if (!json)
+        set_error("failed to get account info");
+    return json;
+}

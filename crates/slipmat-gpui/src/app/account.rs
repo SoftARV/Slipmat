@@ -18,7 +18,8 @@ use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, StyledImage, div, px,
 };
-use slipmat_core::ipc::Request;
+use slipmat_core::ipc::{Request, Transport};
+use slipmat_core::player::fairplay::Quality;
 
 use super::Slipmat;
 use super::parts::{OneLine, label_button};
@@ -142,6 +143,126 @@ impl Slipmat {
                             )),
                     )
                     .child(action),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn fairplay_auth_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let body = if let Some(ref prompt) = self.state.fairplay_challenge {
+            div()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(div().text_color(muted()).child(prompt.clone()))
+                .child(
+                    div()
+                        .h(px(40.))
+                        .px_4()
+                        .bg(surface())
+                        .flex()
+                        .items_center()
+                        .border_1()
+                        .border_color(rule())
+                        .child(self.fp_code.clone()),
+                )
+                .child(div().flex().child(label_button(
+                    "fp-submit-code",
+                    None,
+                    "Submit",
+                    true,
+                    cx,
+                    |this, cx| this.fairplay_submit_code(cx),
+                )))
+                .into_any_element()
+        } else if self.state.fairplay_authenticating {
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(div().size(px(8.)).bg(accent()))
+                .child("Authenticating with Apple…")
+                .into_any_element()
+        } else {
+            let mut form = div()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(div().text_color(muted()).child(
+                    "FairPlay playback needs your Apple ID. \
+                             The credentials go to Apple and are not stored.",
+                ));
+
+            if let Some(ref err) = self.state.fairplay_error {
+                form = form.child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .bg(surface())
+                        .text_color(accent())
+                        .child(err.clone()),
+                );
+            }
+
+            form.child(
+                div()
+                    .h(px(40.))
+                    .px_4()
+                    .bg(surface())
+                    .flex()
+                    .items_center()
+                    .border_1()
+                    .border_color(rule())
+                    .child(self.fp_username.clone()),
+            )
+            .child(
+                div()
+                    .h(px(40.))
+                    .px_4()
+                    .bg(surface())
+                    .flex()
+                    .items_center()
+                    .border_1()
+                    .border_color(rule())
+                    .child(self.fp_password.clone()),
+            )
+            .child(div().flex().child(label_button(
+                "fp-sign-in",
+                None,
+                "Sign in",
+                true,
+                cx,
+                |this, cx| this.fairplay_submit(cx),
+            )))
+            .into_any_element()
+        };
+
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(COLUMN))
+                    .flex()
+                    .flex_col()
+                    .gap_6()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(div().w(px(48.)).h(px(4.)).bg(accent()))
+                            .child(
+                                div()
+                                    .pt_4()
+                                    .text_size(px(28.))
+                                    .line_height(px(32.))
+                                    .font_weight(FontWeight::EXTRA_BOLD)
+                                    .child("FairPlay Sign In"),
+                            ),
+                    )
+                    .child(body),
             )
             .into_any_element()
     }
@@ -282,6 +403,10 @@ impl Slipmat {
                             .child(stat(account.artists, "artists"))
                             .child(stat(account.playlists, "playlists")),
                     )
+                    .when_some(self.state.snap.quality, |d, chosen| {
+                        d.child(section("PLAYBACK"))
+                            .child(self.qualities(chosen, cx))
+                    })
                     .child(section("APPEARANCE"))
                     .child(self.backgrounds(cx))
                     .child(section("SESSION"))
@@ -293,6 +418,68 @@ impl Slipmat {
                     .child(sign_out),
             )
             .into_any_element()
+    }
+
+    /// The four renditions, the chosen one marked. Applies from the next
+    /// track: restarting the current one to change it would be a skip back.
+    fn qualities(&self, chosen: Quality, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut list = div().flex().flex_col();
+        for quality in Quality::ALL {
+            let on = quality == chosen;
+            let (what, why) = match quality {
+                Quality::Lossless => (
+                    "ALAC, up to 24-bit/48 kHz · about 2 Mbps",
+                    "Steps down to AAC by itself while the network cannot keep up.",
+                ),
+                Quality::High => ("AAC 256 kbps", "What the web player streams."),
+                Quality::Standard => ("AAC 128 kbps", ""),
+                Quality::Efficient => ("HE-AAC 64 kbps", "For a slow or metered connection."),
+            };
+            list = list.child(
+                div()
+                    .id(quality.as_str())
+                    .py_3()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .border_b_1()
+                    .border_color(rule())
+                    .cursor_pointer()
+                    .hover(|d| d.bg(surface()))
+                    .child(
+                        div()
+                            .size(px(8.))
+                            .when(on, |d| d.bg(accent()))
+                            .when(!on, |d| d.border_1().border_color(rule())),
+                    )
+                    .child(
+                        div()
+                            .w(px(110.))
+                            .text_color(if on { bright() } else { muted() })
+                            .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
+                            .child(quality.label()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(what)
+                            .when(!why.is_empty(), |d| {
+                                d.child(div().text_size(px(12.)).text_color(dim()).child(why))
+                            }),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.send(Request::Transport(Transport::SetQuality { quality }));
+                        cx.notify();
+                    })),
+            );
+        }
+        div().flex().flex_col().gap_2().child(list).child(
+            div()
+                .text_size(px(12.))
+                .text_color(dim())
+                .child("A change applies from the next track."),
+        )
     }
 
     /// The backgrounds as swatches, each a small picture of itself: its

@@ -1,18 +1,17 @@
-# Apple's Android FairPlay libraries, fetched at install time.
+# Apple's Android FairPlay libraries and their Android system dependencies,
+# fetched at install time.
 #
-# These are Apple's own binaries for Android, downloaded from the wrapper
-# project (https://github.com/WorldObservationLog/wrapper). They cannot be
-# redistributed, so they are fetched on the user's machine and checked
-# against the SHA-256 hashes below.
+# The Apple binaries and the Android system libraries they depend on are
+# downloaded from the wrapper project (https://github.com/WorldObservationLog/wrapper).
+# They land in ~/.config/slipmat/drm/rootfs/system/lib64.
+#
+# Three stubs (libdl.so, libandroid.so, libOpenSLES.so) are compiled locally
+# by the fetch script rather than downloaded — see scripts/fetch-fairplay-libs.sh.
 #
 # Regenerate with: scripts/fetch-fairplay-libs.sh --update-lock
-#
-# Format: sha256  filename
-# Source: WorldObservationLog/wrapper @ 2fd7e0eaef081f93cf687428b965674937832ba4
-#         Kapy2003/wrapper            @ 7402034f56dc63e34cea41fb93149d5a6e7c295e
 
-SOURCE_PRIMARY=https://raw.githubusercontent.com/WorldObservationLog/wrapper/2fd7e0eaef081f93cf687428b965674937832ba4/rootfs/system/lib64
-SOURCE_FALLBACK=https://raw.githubusercontent.com/Kapy2003/wrapper/7402034f56dc63e34cea41fb93149d5a6e7c295e/rootfs/system/lib64
+SOURCE_PRIMARY=https://github.com/WorldObservationLog/wrapper/raw/main/rootfs/system/lib64
+SOURCE_FALLBACK=https://github.com/Kapy2003/wrapper/raw/main/rootfs/system/lib64
 
 # Core FairPlay libraries
 libCoreFP.so
@@ -27,7 +26,7 @@ libdaapkit.so
 libmedialibrarycore.so
 libmediaplatform.so
 
-# Runtime dependencies (Android bionic-compatible)
+# Apple's runtime dependencies
 libBlocksRuntime.so
 libc++_shared.so
 libc.so
@@ -41,3 +40,79 @@ libm.so
 libstdc++.so
 libxml2.so
 libz.so
+
+# Android system libraries (transitive dependencies)
+libandroidfw.so
+libandroid_runtime.so
+libaudioutils.so
+libbacktrace.so
+libbcc.so
+libbcinfo.so
+libbinder.so
+libc++.so
+libcamera_client.so
+libcamera_metadata.so
+libcommon_time_client.so
+libcrypto.so
+libcutils.so
+libdrmframework.so
+libeffects.so
+libEGL.so
+libETC1.so
+libexpat.so
+libft2.so
+libgabi++.so
+libgccdemangle.so
+libGLES_trace.so
+libGLESv1_CM.so
+libGLESv2.so
+libgui.so
+libhardware_legacy.so
+libhardware.so
+libharfbuzz_ng.so
+libhwui.so
+libicui18n.so
+libicuuc.so
+libimg_utils.so
+libinput.so
+libinputflinger.so
+libjpeg.so
+libLLVM.so
+libmedia.so
+libmemtrack.so
+libminikin.so
+libnativebridge.so
+libnativehelper.so
+libnbaio.so
+libnetd_client.so
+libnetutils.so
+libopus.so
+libpdfium.so
+libpng.so
+libpowermanager.so
+libprocessgroup.so
+libRS.so
+libRScpp.so
+libselinux.so
+libskia.so
+libsonivox.so
+libsoundtrigger.so
+libspeexresampler.so
+libsqlite.so
+libssl.so
+libstagefright.so
+libstagefright_avc_common.so
+libstagefright_enc_common.so
+libstagefright_foundation.so
+libstagefright_http_support.so
+libstagefright_omx.so
+libstagefright_yuv.so
+libstlport.so
+libsync.so
+libui.so
+libunwind.so
+libunwind-ptrace.so
+libusbhost.so
+libutils.so
+libvorbisidec.so
+libwilhelm.so

@@ -181,6 +181,7 @@ impl AppModel {
                 // and does its own filtering, sorting and grids, which is
                 // presentation rather than something to ask across a socket.
             }
+            Event::FairPlayAuthNeeded => {}
             Event::FairPlayChallenge { prompt } => {
                 sender.input(AppMsg::FairPlayChallenge(prompt));
             }

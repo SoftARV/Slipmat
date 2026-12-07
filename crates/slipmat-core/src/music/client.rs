@@ -148,9 +148,13 @@ impl Client {
     /// headers — they are enforced on every method, not just reads — and the
     /// user token is not optional here: every write is on behalf of a person.
     fn post(&self, path: &str) -> reqwest::RequestBuilder {
+        self.post_at(API_BASE, path)
+    }
+
+    fn post_at(&self, base: &str, path: &str) -> reqwest::RequestBuilder {
         let req = self
             .http
-            .post(format!("{API_BASE}{path}"))
+            .post(format!("{base}{path}"))
             .bearer_auth(&self.developer_token)
             .header("Origin", WEB_ORIGIN)
             .header("Referer", WEB_REFERER)
@@ -905,6 +909,62 @@ impl Client {
             data.and_then(|d| d.data.into_iter().next()).map(|r| r.id)
         };
         Ok((first(albums), first(artists)))
+    }
+
+    /// Catalog songs by id, in whatever order Apple returns them. Chunked at
+    /// 300, Apple's cap on `ids`.
+    pub async fn songs(&self, ids: &[String]) -> Result<Vec<Track>> {
+        let mut out = Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(300) {
+            let path = format!("/catalog/{}/songs?ids={}", self.storefront, chunk.join(","));
+            let res = self.read(API_BASE, &path, "requesting songs").await?;
+            let parsed: Response<Resource<SongAttributes>> =
+                res.json().await.context("decoding songs")?;
+            out.extend(parsed.data.into_iter().map(Track::from));
+        }
+        Ok(out)
+    }
+
+    /// Songs to carry on with once a queue runs out, and where they came from.
+    ///
+    /// First the song's own station, which is what the web player's autoplay
+    /// draws on; that endpoint is undocumented, so when it refuses, the song's
+    /// artist's top songs, which are documented and always there.
+    pub async fn autoplay_after(&self, song_id: &str) -> Result<(Vec<Track>, &'static str)> {
+        let station = format!("/me/stations/next-tracks/ra.{song_id}?limit=10");
+        match self.station_tracks(&station).await {
+            Ok(tracks) if !tracks.is_empty() => return Ok((tracks, "station")),
+            Ok(_) => tracing::debug!("the song's station had nothing to offer"),
+            Err(err) => tracing::debug!(?err, "the song's station refused"),
+        }
+        let (_, artist) = self.song_containers(song_id).await?;
+        let artist = artist.context("the song has no artist to draw from")?;
+        let path = format!(
+            "/catalog/{}/artists/{artist}/view/top-songs?limit=20",
+            self.storefront
+        );
+        let res = self.read(API_BASE, &path, "requesting top songs").await?;
+        let parsed: Response<Resource<SongAttributes>> =
+            res.json().await.context("decoding top songs")?;
+        Ok((
+            parsed.data.into_iter().map(Track::from).collect(),
+            "artist's top songs",
+        ))
+    }
+
+    async fn station_tracks(&self, path: &str) -> Result<Vec<Track>> {
+        let res = self
+            .post_at(AMP_BASE, path)
+            .send()
+            .await
+            .map_err(Self::transport_error)
+            .context("requesting station tracks")?;
+        if !res.status().is_success() {
+            return Err(self.explain(res).await);
+        }
+        let parsed: Response<Resource<SongAttributes>> =
+            res.json().await.context("decoding station tracks")?;
+        Ok(parsed.data.into_iter().map(Track::from).collect())
     }
 
     /// An album and its tracks, in one request.

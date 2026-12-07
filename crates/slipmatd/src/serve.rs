@@ -55,9 +55,11 @@ pub struct Daemon {
     /// Replaced on every respawn, so everything holding an `Rc<Daemon>` keeps
     /// talking to whichever sidecar is alive now.
     pub sidecar: RefCell<Option<sidecar::Handle>>,
+    /// The sidecar put down while FairPlay plays, and what waits for it.
+    pub parking: crate::park::Parking,
     /// Which playback backend to use. Read at startup and carried for the
-    /// session: the sidecar still runs for token harvesting even in FairPlay
-    /// mode — it just does not receive playback commands.
+    /// session: in FairPlay mode the sidecar only harvests tokens, and is
+    /// parked between harvests (see `park.rs`).
     pub playback_backend: slipmat_core::player::PlaybackBackend,
     /// The FairPlay player, when the backend is FairPlay and tokens have
     /// arrived. `None` otherwise, including while the sidecar is still
@@ -66,6 +68,12 @@ pub struct Daemon {
     /// Sender for 2FA challenge replies during FairPlay auth. The auth thread
     /// blocks on the receiver; a client answers with `FairPlayChallengeReply`.
     pub fairplay_challenge_tx: RefCell<Option<std::sync::mpsc::Sender<String>>>,
+    /// Titles, artists and artwork for the catalog ids the FairPlay player plays.
+    pub fairplay_known: RefCell<crate::fairplay::Known>,
+    /// Signing in from the stored session; no password is asked for meanwhile.
+    pub fairplay_resuming: std::cell::Cell<bool>,
+    /// The last track autoplay was asked to carry on from, so it is asked once.
+    pub autoplay_seed: RefCell<Option<String>>,
     pub events: broadcast::Sender<Event>,
     /// Whether the session has been put back since the current sidecar started.
     pub restored: std::cell::Cell<bool>,
@@ -138,7 +146,15 @@ pub struct Daemon {
 impl Daemon {
     pub fn send(&self, cmd: Command) {
         match self.sidecar.borrow().as_ref() {
-            Some(handle) => handle.send(cmd),
+            Some(handle) => {
+                self.parking.sent();
+                handle.send(cmd);
+            }
+            None if self.parking.is_parked() => {
+                tracing::info!(cmd = cmd.name(), "waking the parked sidecar");
+                self.parking.hold(cmd);
+                self.wake.notify_one();
+            }
             // Only reachable in the moment between a client connecting and the
             // sidecar coming back — under three seconds, and nothing has been
             // drawn yet for anyone to click.
@@ -159,7 +175,7 @@ impl Daemon {
     }
 
     /// A client for Apple's API, if the tokens for one have arrived.
-    fn client(&self) -> Option<Client> {
+    pub(crate) fn client(&self) -> Option<Client> {
         let model = self.model.borrow();
         let tokens = model.tokens.as_ref()?;
         Some(Client::new(
@@ -276,6 +292,7 @@ pub async fn run() -> Result<()> {
     let daemon = Rc::new(Daemon {
         model: RefCell::new(Model::new()),
         sidecar: RefCell::new(Some(handle)),
+        parking: crate::park::Parking::default(),
         events,
         restored: std::cell::Cell::new(false),
         restarts: std::cell::Cell::new(0),
@@ -306,6 +323,9 @@ pub async fn run() -> Result<()> {
         playback_backend: crate::prefs::playback_backend(),
         fairplay: RefCell::new(None),
         fairplay_challenge_tx: RefCell::new(None),
+        fairplay_known: RefCell::default(),
+        autoplay_seed: RefCell::default(),
+        fairplay_resuming: std::cell::Cell::new(false),
     });
 
     // After the `Rc` exists: MPRIS holds one so a button on a bar can reach the
@@ -315,6 +335,7 @@ pub async fn run() -> Result<()> {
         Some(id) => *daemon.presence.borrow_mut() = Some(crate::discord::start(id)),
         None => tracing::info!("discord presence is turned off"),
     }
+    crate::park::start(&daemon);
     let tray_daemon = daemon.clone();
     tokio::task::spawn_local(async move {
         let Some((handle, mut chosen)) = crate::tray::start().await else {
@@ -342,7 +363,7 @@ pub async fn run() -> Result<()> {
                         // being unwanted, it is wanted again. Woken on connect
                         // rather than on the first command, so it is ready by
                         // the time anything has been drawn to click.
-                        if daemon.sidecar.borrow().is_none() {
+                        if daemon.sidecar.borrow().is_none() && !daemon.parking.is_parked() {
                             daemon.wake.notify_one();
                         }
                         if let Err(err) = client(stream, daemon.clone()).await {
@@ -465,12 +486,18 @@ pub async fn run() -> Result<()> {
                 Incoming::Unparsed(line) => {
                     tracing::warn!(%line, "sidecar sent a line we could not parse")
                 }
+                Incoming::Died(_) if daemon.parking.is_parked() => break,
                 Incoming::Died(why) => {
                     tracing::error!(%why, "sidecar died");
                     daemon.publish(Event::Stage(Stage::Broken { detail: why }));
                     break;
                 }
             }
+        }
+
+        if daemon.parking.is_parked() {
+            incoming = wake_parked(&daemon, incoming).await;
+            continue;
         }
 
         // **The player is gone, so nothing is playing.** Carrying the last
@@ -525,6 +552,49 @@ pub async fn run() -> Result<()> {
                 }));
             }
         }
+    }
+}
+
+/// Wait to be asked, then start a sidecar beside a FairPlay player that never
+/// stopped: the stage, tokens and queue all stand, so none of the restart's
+/// resetting applies, and the session is already restored.
+async fn wake_parked(
+    daemon: &Rc<Daemon>,
+    old: tokio::sync::mpsc::UnboundedReceiver<Incoming>,
+) -> tokio::sync::mpsc::UnboundedReceiver<Incoming> {
+    tracing::info!("sidecar parked; FairPlay plays on without it");
+    daemon.wake.notified().await;
+    let held = daemon.parking.unpark();
+    match sidecar::spawn() {
+        Ok((handle, rx)) => {
+            for cmd in held {
+                handle.send(cmd);
+            }
+            *daemon.sidecar.borrow_mut() = Some(handle);
+            rx
+        }
+        Err(err) => {
+            tracing::error!(?err, "could not wake the parked sidecar");
+            daemon.publish(Event::Error {
+                detail: format!("Could not start Apple's web layer: {err}"),
+            });
+            for cmd in held {
+                daemon.parking.hold(cmd);
+            }
+            daemon.parking.repark();
+            old
+        }
+    }
+}
+
+/// The ids a new queue leaves out. MusicKit's `NOT_FOUND`s say nothing about
+/// FairPlay, which decrypts what MusicKit refused — the first fifteen songs
+/// of a real library were among them — so they only apply to the sidecar.
+fn unplayable(daemon: &Daemon) -> std::collections::HashSet<String> {
+    use slipmat_core::player::PlaybackBackend;
+    match daemon.playback_backend {
+        PlaybackBackend::Sidecar => daemon.model.borrow().dead_ids.clone(),
+        PlaybackBackend::FairPlay => Default::default(),
     }
 }
 
@@ -712,12 +782,12 @@ fn on_event(daemon: &Rc<Daemon>, event: PlayerEvent) {
             // A lookup held back for want of a token can go now. Cheap when
             // there is none: it returns at once for a track already looked up.
             fetch_lyrics(daemon);
-            maybe_init_fairplay(daemon, tokens);
+            maybe_init_fairplay(daemon);
         }
         _ => {}
     }
 
-    if signed_out {
+    if signed_out || mirrors_musickit_over_fairplay(daemon, &event) {
         return;
     }
 
@@ -770,6 +840,22 @@ fn on_event(daemon: &Rc<Daemon>, event: PlayerEvent) {
     heal::verify_start(daemon);
 
     daemon.publish_snapshot();
+}
+
+/// MusicKit's own playback, while FairPlay is the player. It is sent no
+/// playback commands, so its queue is empty and its state stopped — and a
+/// sidecar woken from parking reports exactly that over a queue FairPlay is
+/// still playing.
+fn mirrors_musickit_over_fairplay(daemon: &Daemon, event: &PlayerEvent) -> bool {
+    daemon.playback_backend == slipmat_core::player::PlaybackBackend::FairPlay
+        && matches!(
+            event,
+            PlayerEvent::PlaybackState { .. }
+                | PlayerEvent::NowPlaying { .. }
+                | PlayerEvent::Position { .. }
+                | PlayerEvent::Queue(_)
+                | PlayerEvent::Quality { .. }
+        )
 }
 
 fn set_authorization(daemon: &Rc<Daemon>, authorized: bool) {
@@ -908,11 +994,24 @@ fn answer(
             });
         }
     };
+    // The kind only: some requests carry an Apple ID password.
+    if tracing::enabled!(tracing::Level::DEBUG) {
+        let kind = serde_json::from_str::<serde_json::Value>(line)
+            .ok()
+            .and_then(|v| v.get("req")?.as_str().map(str::to_owned));
+        tracing::debug!(kind = kind.as_deref().unwrap_or("?"), "request");
+    }
 
     match request {
         Request::Subscribe => {
             if feed.is_none() {
                 *feed = Some(daemon.events.subscribe());
+            }
+            if let Some(ref fp) = *daemon.fairplay.borrow()
+                && !fp.is_ready()
+                && !daemon.fairplay_resuming.get()
+            {
+                daemon.publish(Event::FairPlayAuthNeeded);
             }
             // The first thing a subscriber gets is where things stand, so it
             // never has to draw an empty bar waiting for a change.
@@ -932,6 +1031,7 @@ fn answer(
         }
         Request::JumpTo { index } => {
             use slipmat_core::player::PlaybackBackend;
+            tracing::info!(index, "jumping within the queue");
             *daemon.pending_start.borrow_mut() = None;
             daemon.restart_at.borrow_mut().take();
             match daemon.playback_backend {
@@ -946,6 +1046,7 @@ fn answer(
                             .filter_map(|item| item.catalog_id.clone())
                             .collect();
                         drop(model);
+                        crate::fairplay::learn_queue(daemon, &ids);
                         fp.send(FairPlayCommand::SetQueue {
                             catalog_ids: ids,
                             start: index,
@@ -1030,7 +1131,7 @@ fn answer(
         }
         Request::Enqueue { ids, next } => {
             use slipmat_core::player::PlaybackBackend;
-            let dead = daemon.model.borrow().dead_ids.clone();
+            let dead = unplayable(daemon);
             let songs: Vec<String> = ids.into_iter().filter(|id| !dead.contains(id)).collect();
             if songs.is_empty() {
                 return Some(Event::Error {
@@ -1041,6 +1142,7 @@ fn answer(
             match daemon.playback_backend {
                 PlaybackBackend::FairPlay => {
                     use slipmat_core::player::fairplay::FairPlayCommand;
+                    crate::fairplay::learn_queue(daemon, &songs);
                     if let Some(ref fp) = *daemon.fairplay.borrow() {
                         fp.send(FairPlayCommand::Enqueue {
                             catalog_ids: songs,
@@ -1333,10 +1435,27 @@ pub(crate) fn route_transport(daemon: &Rc<Daemon>, transport: Transport) {
             Transport::Seek { position_ms } => {
                 fp.send(FairPlayCommand::Seek { position_ms });
             }
-            Transport::SetShuffle { .. }
-            | Transport::SetRepeat { .. }
-            | Transport::SetAutoplay { .. }
-            | Transport::SetVolume { .. } => {}
+            Transport::SetQuality { quality } => fp.send(FairPlayCommand::SetQuality(quality)),
+            // The modes are ours to keep: there is no MusicKit to echo them back.
+            Transport::SetAutoplay { autoplay } => {
+                daemon.model.borrow_mut().player.autoplay = autoplay;
+                daemon.publish_snapshot();
+                if autoplay {
+                    crate::fairplay::maybe_autoplay(daemon);
+                }
+            }
+            Transport::SetShuffle { shuffle } => {
+                daemon.model.borrow_mut().player.shuffle = shuffle;
+                fp.send(FairPlayCommand::SetShuffle(shuffle));
+                daemon.publish_snapshot();
+            }
+            Transport::SetRepeat { mode } => {
+                daemon.model.borrow_mut().player.repeat = mode;
+                fp.send(FairPlayCommand::SetRepeat(mode));
+                daemon.publish_snapshot();
+                crate::fairplay::maybe_autoplay(daemon);
+            }
+            Transport::SetVolume { .. } => {}
         }
     } else {
         tracing::debug!(?transport, "FairPlay backend: player not ready yet");
@@ -1359,6 +1478,11 @@ pub(crate) fn route_transport(daemon: &Rc<Daemon>, transport: Transport) {
             daemon.publish_snapshot();
         }
         Transport::SetAutoplay { autoplay } => crate::prefs::set_autoplay(autoplay),
+        Transport::SetQuality { quality } => {
+            crate::prefs::set_quality(quality);
+            daemon.model.borrow_mut().quality = Some(quality);
+            daemon.publish_snapshot();
+        }
         _ => {}
     }
 }
@@ -1367,8 +1491,8 @@ pub(crate) fn route_transport(daemon: &Rc<Daemon>, transport: Transport) {
 ///
 /// The DRM library **blocks** during authentication — including during 2FA.
 /// Running it inline would deadlock the event loop. So we grab the DrmBackend
-/// (which is `Send`), spawn the blocking call on a thread, and use channels
-/// to shuttle the 2FA exchange.
+/// (which is `Send`), spawn the blocking call on a real OS thread, and use
+/// channels to shuttle the 2FA exchange.
 fn fairplay_auth(daemon: &Rc<Daemon>, username: String, password: String) {
     use slipmat_core::player::PlaybackBackend;
 
@@ -1379,37 +1503,74 @@ fn fairplay_auth(daemon: &Rc<Daemon>, username: String, password: String) {
         return;
     }
 
-    let fp = daemon.fairplay.borrow();
-    let Some(ref player) = *fp else {
-        daemon.publish(Event::Error {
-            detail: "FairPlay player not initialised yet".into(),
-        });
-        return;
+    let drm = {
+        let fp = daemon.fairplay.borrow();
+        let Some(ref player) = *fp else {
+            daemon.publish(Event::Error {
+                detail: "FairPlay player not initialised yet".into(),
+            });
+            return;
+        };
+        player.drm()
     };
 
     let events = daemon.events.clone();
+    let result_events = daemon.events.clone();
     let (challenge_tx, challenge_rx) = std::sync::mpsc::channel::<String>();
     *daemon.fairplay_challenge_tx.borrow_mut() = Some(challenge_tx);
 
-    let auth_cb: slipmat_core::player::fairplay::AuthPromptFn = Box::new(move |prompt: &str| {
-        let _ = events.send(Event::FairPlayChallenge {
-            prompt: prompt.to_string(),
-        });
-        challenge_rx.recv().ok()
+    std::thread::spawn(move || {
+        let auth_cb: slipmat_core::player::fairplay::AuthPromptFn =
+            Box::new(move |prompt: &str| {
+                let _ = events.send(Event::FairPlayChallenge {
+                    prompt: prompt.to_string(),
+                });
+                challenge_rx.recv().ok()
+            });
+
+        let result = drm.authenticate(FAIRPLAY_DEVICE, &username, &password, Some(auth_cb));
+
+        let (success, detail) = match result {
+            Ok(()) => (true, "FairPlay authentication succeeded".into()),
+            Err(e) => (false, format!("{e:#}")),
+        };
+
+        let _ = result_events.send(Event::FairPlayAuthResult { success, detail });
     });
+}
 
-    let device_info = "Slipmat/Linux".to_string();
-    let result = player.authenticate(&device_info, &username, &password, Some(auth_cb));
-    drop(fp);
+/// Who the DRM library tells Apple it is running on.
+const FAIRPLAY_DEVICE: &str =
+    "Music/4.9/Android/10/Slipmat Linux/0000000/en-US/en-US/0000000000000000";
 
-    *daemon.fairplay_challenge_tx.borrow_mut() = None;
-
-    let (success, detail) = match result {
-        Ok(()) => (true, "FairPlay authentication succeeded".into()),
-        Err(e) => (false, format!("{e:#}")),
-    };
-
-    daemon.publish(Event::FairPlayAuthResult { success, detail });
+/// Sign FairPlay in from the session Apple's library kept last time, and
+/// ask for a password only if that fails — the way the sidecar's cookie
+/// keeps the web sign-in. The library blocks, so on a thread of its own.
+fn resume_fairplay(
+    daemon: &Rc<Daemon>,
+    drm: std::sync::Arc<slipmat_core::player::fairplay::DrmBackend>,
+) {
+    daemon.fairplay_resuming.set(true);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(drm.resume(FAIRPLAY_DEVICE));
+    });
+    let daemon = daemon.clone();
+    tokio::task::spawn_local(async move {
+        let resumed = rx.await;
+        daemon.fairplay_resuming.set(false);
+        match resumed {
+            Ok(Ok(())) => daemon.publish(Event::FairPlayAuthResult {
+                success: true,
+                detail: "FairPlay session resumed".into(),
+            }),
+            Ok(Err(err)) => {
+                tracing::info!(%err, "no FairPlay session to resume; asking to sign in");
+                daemon.publish(Event::FairPlayAuthNeeded);
+            }
+            Err(_) => daemon.publish(Event::FairPlayAuthNeeded),
+        }
+    });
 }
 
 /// Forward a 2FA code to the waiting FairPlay auth thread.
@@ -1422,22 +1583,16 @@ fn fairplay_challenge_reply(daemon: &Rc<Daemon>, code: String) {
 /// Create the FairPlay player when the backend is FairPlay and tokens have
 /// arrived. Called on every token refresh; returns early if the player already
 /// exists or the backend is Sidecar.
-fn maybe_init_fairplay(daemon: &Rc<Daemon>, tokens: &slipmat_core::player::protocol::Tokens) {
+fn maybe_init_fairplay(daemon: &Rc<Daemon>) {
     use slipmat_core::player::PlaybackBackend;
-    use slipmat_core::player::fairplay::{FairPlayPlayer, PipelineConfig};
+    use slipmat_core::player::fairplay::FairPlayPlayer;
 
     if daemon.playback_backend != PlaybackBackend::FairPlay {
         return;
     }
     if daemon.fairplay.borrow().is_some() {
-        // Update the tokens on the existing player's config if needed.
         return;
     }
-
-    let Some(music_user_token) = &tokens.music_user_token else {
-        tracing::debug!("FairPlay: waiting for music user token");
-        return;
-    };
 
     let lib64_dir = slipmat_core::paths::config_dir().map(|d| d.join("drm/rootfs/system/lib64"));
     let Some(lib64_dir) = lib64_dir else {
@@ -1453,16 +1608,18 @@ fn maybe_init_fairplay(daemon: &Rc<Daemon>, tokens: &slipmat_core::player::proto
         return;
     }
 
-    let config = PipelineConfig {
-        developer_token: tokens.developer_token.clone(),
-        music_user_token: music_user_token.clone(),
-        storefront: tokens.storefront.clone(),
-    };
-
-    match FairPlayPlayer::new(lib64_dir, config) {
+    let quality = crate::prefs::quality();
+    match FairPlayPlayer::new(lib64_dir, quality) {
         Ok((player, mut evt_rx)) => {
-            tracing::info!("FairPlay player initialised");
+            tracing::info!(?quality, "FairPlay player initialised");
+            {
+                let mut model = daemon.model.borrow_mut();
+                model.quality = Some(quality);
+                model.player.autoplay = crate::prefs::autoplay();
+            }
+            let drm = player.drm();
             *daemon.fairplay.borrow_mut() = Some(player);
+            resume_fairplay(daemon, drm);
 
             let d = daemon.clone();
             tokio::task::spawn_local(async move {
@@ -1482,13 +1639,12 @@ fn maybe_init_fairplay(daemon: &Rc<Daemon>, tokens: &slipmat_core::player::proto
 }
 
 /// Translate a FairPlay player event into the daemon's model and publish it.
-fn fold_fairplay_event(daemon: &Rc<Daemon>, event: PlayerEvent) {
+fn fold_fairplay_event(daemon: &Rc<Daemon>, mut event: PlayerEvent) {
+    crate::fairplay::name(&daemon.fairplay_known.borrow(), &mut event);
     daemon.model.borrow_mut().player.apply(&event);
     match &event {
-        PlayerEvent::PlaybackState { .. }
-        | PlayerEvent::NowPlaying { .. }
-        | PlayerEvent::Queue(_)
-        | PlayerEvent::Position { .. } => {
+        PlayerEvent::NowPlaying { .. } | PlayerEvent::Queue(_) => metadata_arrived(daemon),
+        PlayerEvent::PlaybackState { .. } | PlayerEvent::Position { .. } => {
             daemon.publish_snapshot();
         }
         PlayerEvent::Error { code, detail } => {
@@ -1499,6 +1655,18 @@ fn fold_fairplay_event(daemon: &Rc<Daemon>, event: PlayerEvent) {
         }
         _ => {}
     }
+}
+
+/// The FairPlay queue, its cover and the snapshot, after the items changed or
+/// were newly named — the same three the sidecar path publishes per queue event.
+pub(crate) fn metadata_arrived(daemon: &Rc<Daemon>) {
+    fetch_artwork(daemon);
+    fetch_lyrics(daemon);
+    save_session(daemon);
+    crate::fairplay::maybe_autoplay(daemon);
+    let (items, position) = daemon.model.borrow().queue();
+    daemon.publish(Event::Queue { items, position });
+    daemon.publish_snapshot();
 }
 
 /// Tell MusicKit whether to autoplay, as was last chosen. Sent each time a
@@ -1998,7 +2166,7 @@ fn open_page(daemon: &Rc<Daemon>, kind: PageKind, id: String) {
 /// The arithmetic is `slipmat_core::queue`'s, the same the GTK client uses —
 /// which is the point of it living there. Two implementations would be two
 /// answers to "which song did they click".
-fn play(daemon: &Daemon, ids: &[String], index: usize, start: Start) {
+fn play(daemon: &Rc<Daemon>, ids: &[String], index: usize, start: Start) {
     let visible: Vec<Option<String>> = ids.iter().cloned().map(Some).collect();
     let row = if start.reorders() {
         // Shuffle: the entry point is the random part (#147).
@@ -2007,7 +2175,7 @@ fn play(daemon: &Daemon, ids: &[String], index: usize, start: Start) {
         index
     };
 
-    let dead = daemon.model.borrow().dead_ids.clone();
+    let dead = unplayable(daemon);
     let (songs, start_id) = queue_from_ids(&visible, row, &dead);
     if songs.is_empty() {
         daemon.publish(Event::Error {
@@ -2031,6 +2199,7 @@ fn play(daemon: &Daemon, ids: &[String], index: usize, start: Start) {
 
     use slipmat_core::player::PlaybackBackend;
     if daemon.playback_backend == PlaybackBackend::FairPlay {
+        crate::fairplay::learn_queue(daemon, &songs);
         if let Some(ref fp) = *daemon.fairplay.borrow() {
             use slipmat_core::player::fairplay::FairPlayCommand;
             fp.send(FairPlayCommand::SetQueue {
@@ -2074,7 +2243,7 @@ fn random_row(len: usize) -> usize {
 /// **Loaded, not started.** A daemon that makes noise because it was started is
 /// worse than an app that does — nobody asked, and it may have been started by
 /// a login script.
-fn restore_session(daemon: &Daemon) {
+fn restore_session(daemon: &Rc<Daemon>) {
     use slipmat_core::player::PlaybackBackend;
 
     let Some(session) = slipmat_core::session::load() else {
@@ -2100,6 +2269,7 @@ fn restore_session(daemon: &Daemon) {
     match daemon.playback_backend {
         PlaybackBackend::FairPlay => {
             use slipmat_core::player::fairplay::FairPlayCommand;
+            crate::fairplay::learn_queue(daemon, &session.songs);
             if let Some(ref player) = *daemon.fairplay.borrow() {
                 player.send(FairPlayCommand::SetQueue {
                     catalog_ids: session.songs.clone(),
@@ -2202,6 +2372,7 @@ fn command_for(transport: Transport) -> Option<Command> {
         Transport::SetShuffle { shuffle } => Command::SetShuffle { shuffle },
         Transport::SetRepeat { mode } => Command::SetRepeat { mode },
         Transport::SetAutoplay { autoplay } => Command::SetAutoplay { autoplay },
+        Transport::SetQuality { .. } => return None,
     })
 }
 
@@ -2255,6 +2426,7 @@ mod tests {
         Rc::new(Daemon {
             model: RefCell::new(Model::new()),
             sidecar: RefCell::new(None),
+            parking: crate::park::Parking::default(),
             events,
             restored: std::cell::Cell::new(false),
             restarts: std::cell::Cell::new(0),
@@ -2285,6 +2457,9 @@ mod tests {
             playback_backend: slipmat_core::player::PlaybackBackend::default(),
             fairplay: RefCell::new(None),
             fairplay_challenge_tx: RefCell::new(None),
+            fairplay_known: RefCell::default(),
+            autoplay_seed: RefCell::default(),
+            fairplay_resuming: std::cell::Cell::new(false),
         })
     }
 

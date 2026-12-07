@@ -68,6 +68,22 @@ void *hybris_open_kd_ctx_from_uri(const char *adam, const char *uri, unsigned *e
  */
 int hybris_backend_decrypt(void *ctx, unsigned epoch, uint8_t *data, uint32_t len);
 
+/*
+ * Get the HLS m3u8 URL for a track through the playback lease manager.
+ * Returns a malloc'd string the caller must free, or NULL on failure.
+ */
+char *hybris_get_m3u8(unsigned long adam_id);
+
+/* Ask Apple for a new playback lease. 0 on success. */
+int hybris_renew_lease(void);
+
+/*
+ * Get the authenticated account info as JSON:
+ *   {"storefront_id":"…","dev_token":"…","music_token":"…"}
+ * Returns a malloc'd string the caller must free, or NULL on failure.
+ */
+char *hybris_get_account(void);
+
 #ifdef __cplusplus
 }
 #endif

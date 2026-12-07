@@ -23,7 +23,8 @@ pub struct AudioSession {
 }
 
 impl AudioSession {
-    pub async fn play(data: Vec<u8>, duration_ms: u64) -> Result<Self> {
+    /// Start a player that plays whatever is pushed into the returned feed.
+    pub async fn start(duration_ms: u64) -> Result<(Self, super::Feed)> {
         let player = find_player()?;
 
         let mut child = Command::new(&player.binary)
@@ -43,9 +44,16 @@ impl AudioSession {
         let pos = position_ms.clone();
         let start = Instant::now();
 
+        let (feed, mut incoming) = super::feed();
         tokio::spawn(async move {
-            if let Err(e) = stdin.write_all(&data).await {
-                tracing::warn!(?e, "writing to audio player");
+            while let Some(piece) = incoming.recv().await {
+                let super::Piece::Bytes(bytes) = piece else {
+                    continue;
+                };
+                if let Err(e) = stdin.write_all(&bytes).await {
+                    tracing::warn!(?e, "writing to audio player");
+                    break;
+                }
             }
             drop(stdin);
 
@@ -70,14 +78,17 @@ impl AudioSession {
             p2.store(false, Ordering::Relaxed);
         });
 
-        Ok(Self {
-            child,
-            playing,
-            paused: Arc::new(AtomicBool::new(false)),
-            position_ms,
-            start_time: start,
-            duration_ms,
-        })
+        Ok((
+            Self {
+                child,
+                playing,
+                paused: Arc::new(AtomicBool::new(false)),
+                position_ms,
+                start_time: start,
+                duration_ms,
+            },
+            feed,
+        ))
     }
 
     pub fn is_playing(&self) -> bool {
@@ -98,6 +109,15 @@ impl AudioSession {
         } else {
             self.position_ms.load(Ordering::Relaxed)
         }
+    }
+
+    /// A pipe only runs forwards.
+    pub fn seek(&self, _position_ms: u64) -> bool {
+        false
+    }
+
+    pub fn duration_ms(&self) -> u64 {
+        self.duration_ms
     }
 
     pub async fn wait(&self) -> Result<()> {

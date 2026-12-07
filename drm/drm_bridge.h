@@ -119,6 +119,26 @@ const char *drm_last_error(void);
  */
 int drm_is_ready(void);
 
+/*
+ * Get the HLS m3u8 URL for a track (by Adam ID) through the playback
+ * lease manager. Returns a malloc'd string the caller must free, or
+ * NULL on failure.
+ */
+char *drm_get_m3u8(unsigned long adam_id);
+
+/*
+ * Ask Apple for a new playback lease and rebuild the key contexts.
+ * Returns 0 on success.
+ */
+int drm_renew_lease(void);
+
+/*
+ * Get the authenticated account info as JSON:
+ *   {"storefront_id":"…","dev_token":"…","music_token":"…"}
+ * Returns a malloc'd string the caller must free, or NULL on failure.
+ */
+char *drm_get_account(void);
+
 #ifdef __cplusplus
 }
 #endif

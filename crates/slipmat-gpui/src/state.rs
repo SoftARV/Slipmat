@@ -93,6 +93,12 @@ pub struct State {
     pub sort: (slipmat_core::sort::SortBy, bool),
     /// Sign in was pressed and Apple's window has not been dealt with yet.
     pub signing_in: bool,
+    /// FairPlay authentication state: the DRM backend needs a separate
+    /// Apple ID login after the sidecar sign-in.
+    pub fairplay_needed: bool,
+    pub fairplay_authenticating: bool,
+    pub fairplay_challenge: Option<String>,
+    pub fairplay_error: Option<String>,
     /// Stars given or taken from this window, by catalog id. Apple answers a
     /// write with 202 and the library catches up later, so until it does the
     /// click is the better witness.
@@ -134,6 +140,10 @@ impl Default for State {
             recent_error: None,
             sort: Default::default(),
             signing_in: false,
+            fairplay_needed: false,
+            fairplay_authenticating: false,
+            fairplay_challenge: None,
+            fairplay_error: None,
             starred: std::collections::HashMap::new(),
             starting: None,
         }
@@ -242,6 +252,22 @@ impl State {
             Event::Lyrics { track_id, lyrics } => {
                 self.lyrics_for = track_id;
                 self.lyrics = lyrics;
+            }
+            Event::FairPlayAuthNeeded => {
+                self.fairplay_needed = true;
+            }
+            Event::FairPlayChallenge { prompt } => {
+                self.fairplay_challenge = Some(prompt);
+            }
+            Event::FairPlayAuthResult { success, detail } => {
+                self.fairplay_authenticating = false;
+                self.fairplay_challenge = None;
+                if success {
+                    self.fairplay_needed = false;
+                    self.fairplay_error = None;
+                } else {
+                    self.fairplay_error = Some(detail);
+                }
             }
             _ => {}
         }

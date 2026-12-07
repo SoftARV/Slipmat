@@ -452,11 +452,47 @@ fn draw_account(frame: &mut Frame, area: Rect, view: &View) {
         ),
         row("Region", region, false),
         Line::default(),
+    ];
+    // Only the FairPlay player offers a choice; the web player streams one.
+    if let Some(chosen) = view.snap.quality {
+        use slipmat_core::player::fairplay::Quality;
+        lines.push(label("PLAYBACK"));
+        let streaming = match (&view.snap.quality_codec, view.snap.quality_kbps) {
+            (Some(codec), Some(kbps)) => format!("   now {codec} {kbps} kbps"),
+            _ => String::new(),
+        };
+        let mut quality = vec![Span::styled(
+            format!("{:<12}", "Quality"),
+            Style::from(MUTED()),
+        )];
+        for q in Quality::ALL {
+            let on = q == chosen;
+            quality.push(Span::styled(
+                format!("{}{}   ", if on { "■ " } else { "" }, q.label()),
+                if on {
+                    Style::from(BRIGHT()).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::from(DIM())
+                },
+            ));
+        }
+        quality.push(Span::styled(streaming, Style::from(MUTED())));
+        lines.push(Line::from(quality));
+        lines.push(Line::from(vec![
+            Span::styled(" c ", Style::from(BRIGHT()).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                "  next quality · lossless steps down to AAC by itself on a slow network",
+                Style::from(MUTED()),
+            ),
+        ]));
+        lines.push(Line::default());
+    }
+    lines.extend([
         label("LIBRARY"),
         Line::from(library),
         Line::default(),
         label("SESSION"),
-    ];
+    ]);
     for piece in [
         "Your sign-in lives in the playback engine's own session, the way a",
         "browser keeps one. Slipmat stores no password and no token. Signing",
@@ -810,7 +846,12 @@ fn key_hints(
     } else if typing {
         vec![("↵", "done"), ("esc", "clear"), ("⌫", "back")]
     } else if pane == Pane::Account {
-        vec![("x", "sign out"), ("⇥", "tabs"), ("space", "play/pause")]
+        vec![
+            ("c", "quality"),
+            ("x", "sign out"),
+            ("⇥", "tabs"),
+            ("space", "play/pause"),
+        ]
     } else if pane == Pane::Lyrics {
         vec![
             ("space", "play/pause"),

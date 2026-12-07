@@ -24,6 +24,9 @@ pub struct Model {
     pub dead_ids: std::collections::HashSet<String>,
     /// The current track's cover on disk, once fetched.
     pub art_path: Option<std::path::PathBuf>,
+    /// The FairPlay rendition chosen, or `None` on the web player, which
+    /// offers no choice.
+    pub quality: Option<slipmat_core::player::fairplay::Quality>,
 }
 
 impl Model {
@@ -36,6 +39,7 @@ impl Model {
             library: Library::from_cache(),
             dead_ids: slipmat_core::unplayable::load(),
             art_path: None,
+            quality: None,
         }
     }
 
@@ -102,6 +106,8 @@ impl Model {
             can_next: self.player.has_next(),
             can_previous: self.player.has_previous(),
             quality_kbps: self.player.quality_kbps,
+            quality_codec: self.player.quality_codec.clone(),
+            quality: self.quality,
         }
     }
 

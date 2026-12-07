@@ -62,13 +62,14 @@ impl Slipmat {
                         super::parts::artist_link("player-artist", snap.artist.clone(), cx),
                     ))
                     // What is actually streaming, so the quality is a fact on
-                    // screen rather than a guess. The web player is AAC only.
+                    // screen rather than a guess; AAC when the player does not say.
                     .when_some(snap.quality_kbps.filter(|_| ready), |d, kbps| {
+                        let codec = snap.quality_codec.as_deref().unwrap_or("AAC");
                         d.child(
                             div()
                                 .text_color(dim())
                                 .text_size(px(11.))
-                                .child(format!("AAC {kbps} kbps")),
+                                .child(format!("{codec} {kbps} kbps")),
                         )
                     }),
             );

@@ -15,9 +15,11 @@
 
 mod bus;
 mod discord;
+mod fairplay;
 mod heal;
 mod library;
 mod mixer;
+mod park;
 mod prefs;
 mod serve;
 mod state;
