@@ -35,6 +35,7 @@ mod lyrics;
 mod motion;
 mod parts;
 mod player;
+mod playlists;
 mod queueing;
 mod sidebar;
 
@@ -96,6 +97,8 @@ pub struct Slipmat {
     accent_for: Option<String>,
     /// Sign out was pressed once; the second press is the one that counts.
     confirm_sign_out: bool,
+    /// The same, for removing this library album.
+    confirm_remove: Option<String>,
     settings: crate::settings::Settings,
     /// The page on screen leaving, and where to once it has.
     leaving: Option<motion::Leaving>,
@@ -117,6 +120,11 @@ pub struct Slipmat {
     fp_username: gpui::Entity<SearchInput>,
     fp_password: gpui::Entity<SearchInput>,
     fp_code: gpui::Entity<SearchInput>,
+    /// A new playlist's name being typed, and the dialog that asks for it.
+    playlist_name: gpui::Entity<SearchInput>,
+    naming: Option<playlists::Naming>,
+    /// The playlist song rows add to with one click, while that is on.
+    adding_to: Option<slipmat_core::ipc::PlaylistChoice>,
 }
 
 /// How long a page may take before it says it is not coming.
@@ -170,6 +178,9 @@ impl Slipmat {
                             {
                                 this.say(detail.clone(), cx);
                             }
+                            if let Event::Notice { text } = &*event {
+                                this.say(text.clone(), cx);
+                            }
                             this.state.on_event(*event);
                             if this.state.lyrics_shape() != lyrics_before {
                                 this.reset_lyrics();
@@ -177,6 +188,7 @@ impl Slipmat {
                             this.follow_cover(cx);
                             if account_moved {
                                 this.send(Request::Account);
+                                this.send(Request::EditablePlaylists);
                             }
                             // Snapshots come several times a second and the
                             // clock between them is ours: only one that
@@ -267,6 +279,22 @@ impl Slipmat {
         })
         .detach();
 
+        let playlist_name = cx.new(|cx| {
+            let mut input = SearchInput::new(cx);
+            input.set_placeholder("Playlist name");
+            input
+        });
+        cx.subscribe_in(
+            &playlist_name,
+            window,
+            |this, _, event, window, cx| match event {
+                SearchEvent::Submitted(_) => this.create_named(window, cx),
+                SearchEvent::Cancelled => this.cancel_naming(window, cx),
+                SearchEvent::Changed(_) => {}
+            },
+        )
+        .detach();
+
         let focus = cx.focus_handle();
         window.focus(&focus);
         let mut this = Self {
@@ -284,6 +312,7 @@ impl Slipmat {
             backdrop: None,
             accent_for: None,
             confirm_sign_out: false,
+            confirm_remove: None,
             row_menu: None,
             saying: None,
             said: 0,
@@ -292,6 +321,9 @@ impl Slipmat {
             fp_username,
             fp_password,
             fp_code,
+            playlist_name,
+            naming: None,
+            adding_to: None,
             arriving: motion::Way::Across,
             arrival: 0,
             typed: 0,
@@ -852,12 +884,16 @@ impl Render for Slipmat {
                             .min_w_0()
                             .h_full()
                             .overflow_hidden()
-                            .child(main),
+                            .flex()
+                            .flex_col()
+                            .children(self.adding_banner(cx))
+                            .child(div().flex_1().min_h_0().child(main)),
                     ),
             )
             .child(self.player(cx))
             .children(self.saying_layer())
             .children(self.row_menu_layer(cx))
+            .children(self.naming_layer(cx))
     }
 }
 

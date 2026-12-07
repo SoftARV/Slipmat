@@ -199,6 +199,7 @@ mod tests {
                 description: String::new(),
                 artwork: None,
                 library: true,
+                can_edit: true,
             }],
         };
         let back = parse(&write(&saved));

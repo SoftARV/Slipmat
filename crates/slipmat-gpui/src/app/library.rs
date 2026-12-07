@@ -24,13 +24,13 @@ use gpui::{
     px, relative, uniform_list,
 };
 use slipmat_core::entry::Entry;
-use slipmat_core::ipc::{PlayMode, Request, View as Section};
+use slipmat_core::ipc::{LibraryKind, PlayMode, Request, View as Section, WriteAction};
 
 use super::Slipmat;
 use super::parts::{OneLine, art_square, artist_link, label_button};
 use super::queueing::ROW_GROUP;
 use crate::art::{THUMB, TILE};
-use crate::icons::Icon;
+use crate::icons::{Icon, icon};
 use crate::state::{Place, SECTIONS, clock};
 use crate::theme::{accent, base, blend, bright, dim, muted, panel, rule, surface};
 
@@ -172,12 +172,7 @@ impl Slipmat {
     }
 
     /// Play and Shuffle for a list of songs, and the order for any section.
-    fn section_actions(
-        &self,
-        _section: Section,
-        songs: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn section_actions(&self, section: Section, songs: bool, cx: &mut Context<Self>) -> AnyElement {
         let (by, _) = self.state.sort;
         div()
             .flex()
@@ -218,7 +213,61 @@ impl Slipmat {
                     .child(format!("Sort: {}", by.label()))
                     .on_click(cx.listener(|this, _, _, cx| this.cycle_sort(cx))),
             )
+            .when(section == Section::Playlists, |d| {
+                d.child(
+                    div()
+                        .id("new-playlist")
+                        .h(px(38.))
+                        .px_3p5()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .bg(surface())
+                        .text_color(bright())
+                        .cursor_pointer()
+                        .hover(|d| d.bg(rule()))
+                        .child(icon(Icon::Add, 14., bright()))
+                        .child("New Playlist")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.ask_playlist_name(Vec::new(), window, cx)
+                        })),
+                )
+            })
             .into_any_element()
+    }
+
+    /// What "Add to Library" on this page would add: a catalog album or
+    /// playlist itself, or for an artist their albums — Apple takes no artist
+    /// into a library, and one is there once something of theirs is. `ids` is
+    /// comma-separated; the daemon sends them one at a time.
+    fn addable_to_library(&self, header: &Entry) -> Option<(LibraryKind, String, &'static str)> {
+        match header {
+            Entry::Album(a) if !a.library => {
+                Some((LibraryKind::Albums, a.id.clone(), "Add to Library"))
+            }
+            Entry::Playlist(p) if !p.library => {
+                Some((LibraryKind::Playlists, p.id.clone(), "Add to Library"))
+            }
+            Entry::Artist(ar) if !ar.library => {
+                let albums: Vec<&str> = self
+                    .state
+                    .list()
+                    .iter()
+                    .filter_map(|e| match e {
+                        Entry::Album(a) if !a.library => Some(a.id.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                (!albums.is_empty()).then(|| {
+                    (
+                        LibraryKind::Albums,
+                        albums.join(","),
+                        "Add Artist to Library",
+                    )
+                })
+            }
+            _ => None,
+        }
     }
 
     /// An album, playlist or artist: its record and name at the top on a
@@ -275,6 +324,20 @@ impl Slipmat {
         };
         let cover_path = self.art.path(header.artwork(), TILE);
         let can_play = songs > 0;
+        let addable = self.addable_to_library(&header);
+        let removable = match &header {
+            Entry::Album(a) if a.library => Some(a.id.clone()),
+            _ => None,
+        };
+        let confirming = removable.is_some() && self.confirm_remove == removable;
+        // Only a playlist the user made takes songs.
+        let editable = match &header {
+            Entry::Playlist(p) if p.can_edit => Some(slipmat_core::ipc::PlaylistChoice {
+                id: p.id.clone(),
+                name: p.name.clone(),
+            }),
+            _ => None,
+        };
 
         let top = div()
             .flex_shrink_0()
@@ -374,6 +437,46 @@ impl Slipmat {
                                             |this, cx| this.enqueue_page(false, cx),
                                         )),
                                 )
+                            })
+                            .when_some(addable, |d, (kind, ids, label)| {
+                                d.child(div().pt_2().flex().child(label_button(
+                                    "page-add-library",
+                                    Some(Icon::Add),
+                                    label,
+                                    false,
+                                    cx,
+                                    move |this, _| {
+                                        this.send(Request::Write {
+                                            action: WriteAction::AddToLibrary,
+                                            id: ids.clone(),
+                                            kind,
+                                        })
+                                    },
+                                )))
+                            })
+                            .when_some(removable, |d, id| {
+                                d.child(div().pt_2().flex().child(label_button(
+                                    "page-remove-library",
+                                    None,
+                                    if confirming {
+                                        "Click again to remove"
+                                    } else {
+                                        "Remove from Library"
+                                    },
+                                    confirming,
+                                    cx,
+                                    move |this, cx| this.remove_album(&id, cx),
+                                )))
+                            })
+                            .when_some(editable, |d, to| {
+                                d.child(div().pt_2().flex().child(label_button(
+                                    "add-songs",
+                                    Some(Icon::Add),
+                                    "Add Songs",
+                                    false,
+                                    cx,
+                                    move |this, cx| this.start_adding(to.clone(), cx),
+                                )))
                             }),
                     ),
             );

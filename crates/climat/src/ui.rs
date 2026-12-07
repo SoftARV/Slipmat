@@ -878,6 +878,7 @@ fn key_hints(
             // to hear, and at the end of the line it was cut off unseen.
             ("j", "play next"),
             ("l", "add to queue"),
+            ("m", "more"),
             ("⇥", "tabs"),
             ("v", if grid { "list" } else { "covers" }),
             ("R", "refresh"),

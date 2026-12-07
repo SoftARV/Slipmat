@@ -26,6 +26,7 @@ pub enum Icon {
     Autoplay,
     PlayNext,
     Star,
+    Add,
 }
 
 /// `icon` in a `side`-pixel square, in one colour.
@@ -108,6 +109,7 @@ fn strokes(icon: Icon) -> &'static [&'static [(f32, f32)]] {
             &[(0.1, 0.56), (0.9, 0.56)],
             &[(0.1, 0.84), (0.9, 0.84)],
         ],
+        Icon::Add => &[&[(0.5, 0.14), (0.5, 0.86)], &[(0.14, 0.5), (0.86, 0.5)]],
         Icon::Queue => &[
             &[(0.1, 0.22), (0.62, 0.22)],
             &[(0.1, 0.46), (0.62, 0.46)],

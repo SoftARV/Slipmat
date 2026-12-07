@@ -2220,6 +2220,7 @@ impl AppModel {
             } => {
                 tracing::info!(%library_id, "removing from library");
                 self.ask(Request::Write {
+                    kind: Default::default(),
                     action: WriteAction::RemoveFromLibrary,
                     id: library_id,
                 });
@@ -2233,6 +2234,7 @@ impl AppModel {
             AppMsg::Unfavorite { catalog_id } => {
                 tracing::info!(%catalog_id, "removing favourite");
                 self.ask(Request::Write {
+                    kind: Default::default(),
                     action: WriteAction::Unfavorite,
                     id: catalog_id.clone(),
                 });
@@ -2253,6 +2255,7 @@ impl AppModel {
                 // MusicKit — only it can do the second, and only it has the
                 // tokens for the first.
                 self.ask(Request::Write {
+                    kind: Default::default(),
                     action: match action {
                         LibraryAction::Favorite => WriteAction::Favorite,
                         LibraryAction::AddToLibrary => WriteAction::AddToLibrary,

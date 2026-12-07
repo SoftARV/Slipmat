@@ -138,6 +138,7 @@ mod tests {
                     description: String::new(),
                     artwork: None,
                     library: false,
+                    can_edit: false,
                 })
                 .collect(),
         }

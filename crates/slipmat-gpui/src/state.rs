@@ -107,6 +107,8 @@ pub struct State {
     /// MusicKit takes most of a second to start, and a row that did nothing
     /// in that time was clicked again.
     pub starting: Option<String>,
+    /// Where songs can be added: the user's own library playlists.
+    pub playlists_to_add: Vec<slipmat_core::ipc::PlaylistChoice>,
 }
 
 impl Default for State {
@@ -146,6 +148,7 @@ impl Default for State {
             fairplay_error: None,
             starred: std::collections::HashMap::new(),
             starting: None,
+            playlists_to_add: Vec::new(),
         }
     }
 }
@@ -253,6 +256,7 @@ impl State {
                 self.lyrics_for = track_id;
                 self.lyrics = lyrics;
             }
+            Event::EditablePlaylists { playlists } => self.playlists_to_add = playlists,
             Event::FairPlayAuthNeeded => {
                 self.fairplay_needed = true;
             }

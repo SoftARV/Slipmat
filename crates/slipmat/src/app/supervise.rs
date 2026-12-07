@@ -188,6 +188,8 @@ impl AppModel {
             Event::FairPlayAuthResult { success, detail } => {
                 sender.input(AppMsg::FairPlayAuthResult { success, detail });
             }
+            Event::Notice { text } => self.toast(&text),
+            Event::EditablePlaylists { .. } => {}
             Event::Error { detail } => self.toast(&detail),
         }
     }

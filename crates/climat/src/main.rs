@@ -13,6 +13,7 @@
 //! daemon runs, which wants a display server even with its window hidden. That
 //! is Widevine, not a shortcut, and it is why this cannot run over plain SSH.
 
+mod actions;
 mod art;
 mod browser;
 mod cover;
@@ -109,6 +110,10 @@ struct App {
     daemon_left: bool,
     account: Option<slipmat_core::ipc::Account>,
     confirm_sign_out: bool,
+    /// `m`'s menu, the playlist-name box, and the playlists they offer.
+    actions: actions::Actions,
+    /// The album, artist or playlist whose page is open, for `m` to act on.
+    page_header: Option<Entry>,
     /// The visualiser's last frame. All zeroes when there is nothing to hear,
     /// or when there was no audio server to listen to in the first place.
     bars: [f32; spectrum::BANDS],
@@ -131,6 +136,8 @@ impl Default for App {
             daemon_left: false,
             account: None,
             confirm_sign_out: false,
+            actions: actions::Actions::default(),
+            page_header: None,
             // `#[derive(Default)]` stops at arrays of 32.
             bars: [0.0; spectrum::BANDS],
         }
@@ -220,7 +227,8 @@ async fn run() -> Result<()> {
                                     .then_some(("Refreshing library…", false))
                             }),
                     },
-                )
+                );
+                actions::draw(f, f.area(), &app.actions);
             })?;
             // The cover goes on after the cells it sits over, so a frame
             // never paints its blank cells on top of a picture just placed.
@@ -373,6 +381,19 @@ fn on_key(key: KeyEvent, link: &link::Link, app: &mut App) -> bool {
 
     if matches!(app.stage, Stage::SignedOut) && code == KeyCode::Enter {
         link.send(Request::SignIn);
+        return true;
+    }
+
+    // The menu and its name box own the keyboard while open, as the filter
+    // does: a letter typed into a playlist's name must not skip a track.
+    if app.actions.is_open() {
+        match app.actions.key(code) {
+            actions::Outcome::Send(request, said) => {
+                link.send(request);
+                app.message = Some(Notice::good(said));
+            }
+            actions::Outcome::Stay | actions::Outcome::Closed => {}
+        }
         return true;
     }
 
@@ -543,6 +564,7 @@ fn on_key(key: KeyEvent, link: &link::Link, app: &mut App) -> bool {
             app.message = Some(Notice::bad("Reordering lives in the queue — press 6"))
         }
 
+        KeyCode::Char('m') if app.pane == Pane::Browser => app.open_actions(link),
         KeyCode::Char('c') if app.pane == Pane::Account => app.cycle_quality(link),
 
         KeyCode::Char('d') if app.pane == Pane::Queue => link.send(Request::RemoveFromQueue {
@@ -834,6 +856,28 @@ impl App {
         }));
     }
 
+    /// `m`: the menu for the selected row and the page it is on.
+    fn open_actions(&mut self, link: &link::Link) {
+        // Asked each time: the answer is back long before a playlist is picked.
+        link.send(Request::EditablePlaylists);
+        let page = match self.browser.showing {
+            Showing::Page { .. } => self.page_header.as_ref(),
+            _ => None,
+        };
+        let cx = actions::Context {
+            selected: self.browser.selected(),
+            page,
+            rows: if page.is_some() {
+                &self.browser.rows
+            } else {
+                &[]
+            },
+        };
+        if let Err(why) = self.actions.open(&cx) {
+            self.message = Some(Notice::bad(why));
+        }
+    }
+
     /// `c` on Account: the next rendition, from the next track on.
     fn cycle_quality(&mut self, link: &link::Link) {
         use slipmat_core::player::fairplay::Quality;
@@ -1066,6 +1110,7 @@ impl App {
             Event::Page {
                 header, entries, ..
             } if self.browser.awaiting_page() => {
+                self.page_header = Some(header.clone());
                 self.browser.showing = Showing::Page {
                     title: header.title().to_owned(),
                     subtitle: header.subtitle(),
@@ -1092,6 +1137,8 @@ impl App {
             Event::FairPlayAuthNeeded
             | Event::FairPlayChallenge { .. }
             | Event::FairPlayAuthResult { .. } => {}
+            Event::EditablePlaylists { playlists } => self.actions.playlists = playlists,
+            Event::Notice { text } => self.message = Some(Notice::good(text)),
             Event::Error { detail } => {
                 // A recent list that will not come stops saying it is coming.
                 if let Showing::Recent { loading: true } = self.browser.showing {

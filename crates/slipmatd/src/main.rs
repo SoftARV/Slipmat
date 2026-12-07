@@ -20,6 +20,7 @@ mod heal;
 mod library;
 mod mixer;
 mod park;
+mod playlists;
 mod prefs;
 mod serve;
 mod state;

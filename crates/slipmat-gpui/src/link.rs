@@ -69,6 +69,7 @@ pub fn connect() -> (Link, UnboundedReceiver<Incoming>) {
         Request::Queue,
         Request::Lyrics,
         Request::Account,
+        Request::EditablePlaylists,
     ] {
         link.send(request);
     }

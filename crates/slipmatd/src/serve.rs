@@ -11,7 +11,7 @@ use slipmat_core::artwork;
 use slipmat_core::catalog;
 use slipmat_core::entry::Entry;
 use slipmat_core::ipc::{
-    self, CatalogFilter, Event, PageKind, Request, Stage, Transport, WriteAction,
+    self, CatalogFilter, Event, LibraryKind, PageKind, Request, Stage, Transport, WriteAction,
 };
 use slipmat_core::lyrics::{self, Lyrics, Query as LyricsQuery};
 use slipmat_core::music::client::Client;
@@ -753,6 +753,11 @@ fn on_event(daemon: &Rc<Daemon>, event: PlayerEvent) {
         } => {
             if *ok {
                 tracing::info!(%kind, %id, "library write settled");
+                if kind == "remove" {
+                    daemon.publish(Event::Notice {
+                        text: "Removed from your library".into(),
+                    });
+                }
                 refresh_library(daemon);
             } else {
                 tracing::warn!(%kind, %id, %detail, "library write refused");
@@ -1225,10 +1230,23 @@ fn answer(
             slipmat_core::session::clear();
             None
         }
-        Request::Write { action, id } => {
-            write(daemon, action, id);
+        Request::Write { action, id, kind } => {
+            write(daemon, action, id, kind);
             None
         }
+        Request::CreatePlaylist { name, ids } => {
+            crate::playlists::create(daemon, name, ids);
+            None
+        }
+        Request::AddToPlaylist {
+            playlist,
+            name,
+            ids,
+        } => {
+            crate::playlists::add(daemon, playlist, name, ids);
+            None
+        }
+        Request::EditablePlaylists => Some(crate::playlists::editable(daemon)),
         Request::Refresh => {
             refresh_library(daemon);
             None
@@ -1803,10 +1821,13 @@ fn fetch_lyrics(daemon: &Rc<Daemon>) {
 /// favouriting go over REST, while removing and un-favouriting can only be done
 /// by MusicKit itself — the identical REST calls answer
 /// `400 Insufficient Permissions`.
-fn write(daemon: &Rc<Daemon>, action: WriteAction, id: String) {
+fn write(daemon: &Rc<Daemon>, action: WriteAction, id: String, kind: LibraryKind) {
     match action {
         WriteAction::RemoveFromLibrary => {
-            daemon.send(Command::RemoveFromLibrary { id });
+            daemon.send(Command::RemoveFromLibrary {
+                id,
+                kind: kind.as_api().into(),
+            });
             return;
         }
         WriteAction::Unfavorite => {
@@ -1824,9 +1845,11 @@ fn write(daemon: &Rc<Daemon>, action: WriteAction, id: String) {
     };
     let daemon = daemon.clone();
     tokio::task::spawn_local(async move {
+        if action == WriteAction::AddToLibrary {
+            return add_to_library(&daemon, &client, kind, &id).await;
+        }
         let result = match action {
-            WriteAction::Favorite => client.add_to_favorites("songs", &id).await,
-            WriteAction::AddToLibrary => client.add_to_library("songs", &id).await,
+            WriteAction::Favorite => client.add_to_favorites(kind.as_api(), &id).await,
             _ => unreachable!("handled above"),
         };
         match result {
@@ -1847,6 +1870,42 @@ fn write(daemon: &Rc<Daemon>, action: WriteAction, id: String) {
     });
 }
 
+/// Add `ids` (comma-separated) to the library **one at a time**, each tried
+/// twice. An artist's ten albums in one request answered `500 Service failure:
+/// Cloud Library`, and the same albums one by one went through.
+async fn add_to_library(daemon: &Rc<Daemon>, client: &Client, kind: LibraryKind, ids: &str) {
+    let ids: Vec<&str> = ids.split(',').filter(|id| !id.is_empty()).collect();
+    let mut added = 0;
+    let mut last_err = None;
+    for id in &ids {
+        let mut result = client.add_to_library(kind.as_api(), id).await;
+        if result.is_err() {
+            tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+            result = client.add_to_library(kind.as_api(), id).await;
+        }
+        match result {
+            Ok(()) => added += 1,
+            Err(err) => {
+                tracing::warn!(?err, %id, ?kind, "adding to library failed");
+                last_err = Some(err);
+            }
+        }
+    }
+    tracing::info!(added, asked = ids.len(), ?kind, "library add sent");
+    let text = match (ids.len(), added) {
+        (_, 0) => {
+            let detail = last_err.map_or_else(|| "Nothing was added".into(), |e| format!("{e}"));
+            return daemon.publish(Event::Error { detail });
+        }
+        (1, _) => "Sent to your library".to_owned(),
+        (n, k) if k == n => format!("Sent all {n} to your library"),
+        (n, k) => format!("Sent {k} of {n} to your library; Apple refused the rest"),
+    };
+    // 202: Apple took it, and the re-read is what will show it.
+    daemon.publish(Event::Notice { text });
+    refresh_library(daemon);
+}
+
 /// Re-read the library from Apple and tell clients it moved.
 ///
 /// Spawned, and at most one at a time: a client hammering a reload button must
@@ -1861,7 +1920,7 @@ fn maybe_refresh_library(daemon: &Rc<Daemon>) {
     }
 }
 
-fn refresh_library(daemon: &Rc<Daemon>) -> bool {
+pub(crate) fn refresh_library(daemon: &Rc<Daemon>) -> bool {
     let Some(client) = daemon.library_client() else {
         return false;
     };

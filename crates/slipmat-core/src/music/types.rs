@@ -179,6 +179,10 @@ pub struct Playlist {
     pub artwork: Option<Artwork>,
     /// As [`Album::library`].
     pub library: bool,
+    /// Songs can be added to it: Apple's `canEdit`, true only for a library
+    /// playlist the user made. Absent from caches written before it existed.
+    #[serde(default)]
+    pub can_edit: bool,
 }
 
 /// An artist, as a search result or a page header.
@@ -517,6 +521,8 @@ pub(crate) struct PlaylistAttributes {
     pub curator_name: String,
     pub artwork: Option<ArtworkAttributes>,
     pub description: Option<DescriptionAttribute>,
+    #[serde(default)]
+    pub can_edit: bool,
 }
 
 /// Apple wraps a playlist's blurb in an object with `standard` and sometimes
@@ -531,6 +537,7 @@ impl From<Resource<PlaylistAttributes>> for Playlist {
     fn from(res: Resource<PlaylistAttributes>) -> Self {
         let a = res.attributes;
         Playlist {
+            can_edit: a.as_ref().is_some_and(|a| a.can_edit),
             id: res.id,
             date_added: a.as_ref().map(|a| a.date_added.clone()).unwrap_or_default(),
             last_modified: a
@@ -846,6 +853,7 @@ mod tests {
             id: "p.abc".into(),
             relationships: None,
             attributes: Some(PlaylistAttributes {
+                can_edit: false,
                 date_added: String::new(),
                 last_modified_date: String::new(),
                 name: "Late night".into(),
@@ -922,6 +930,7 @@ mod tests {
             id: "pl.123".into(),
             relationships: None,
             attributes: Some(PlaylistAttributes {
+                can_edit: false,
                 date_added: String::new(),
                 last_modified_date: String::new(),
                 name: "Today's Hits".into(),

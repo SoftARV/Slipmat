@@ -267,9 +267,32 @@ pub enum Request {
     #[serde(rename = "clearQueue")]
     ClearQueue,
 
-    /// Change what Apple holds for this account.
+    /// Change what Apple holds for this account. `kind` is what `id` names;
+    /// absent from older clients, which only ever wrote songs.
     #[serde(rename = "write")]
-    Write { action: WriteAction, id: String },
+    Write {
+        action: WriteAction,
+        id: String,
+        #[serde(default)]
+        kind: LibraryKind,
+    },
+
+    /// Make a library playlist, with these songs (catalog ids) in it.
+    #[serde(rename = "createPlaylist")]
+    CreatePlaylist { name: String, ids: Vec<String> },
+
+    /// Append songs (catalog ids) to a library playlist. `name` is only for
+    /// saying where they went.
+    #[serde(rename = "addToPlaylist")]
+    AddToPlaylist {
+        playlist: String,
+        name: String,
+        ids: Vec<String>,
+    },
+
+    /// The playlists songs can be added to; answered by `EditablePlaylists`.
+    #[serde(rename = "editablePlaylists")]
+    EditablePlaylists,
 
     /// Re-read the library from Apple. Happens on its own once tokens arrive;
     /// this is for a client offering a reload button.
@@ -377,6 +400,26 @@ pub enum WriteAction {
     Unfavorite,
     AddToLibrary,
     RemoveFromLibrary,
+}
+
+/// What a library write is about, in Apple's plural (`ids[albums]=`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LibraryKind {
+    #[default]
+    Songs,
+    Albums,
+    Playlists,
+}
+
+impl LibraryKind {
+    pub fn as_api(self) -> &'static str {
+        match self {
+            Self::Songs => "songs",
+            Self::Albums => "albums",
+            Self::Playlists => "playlists",
+        }
+    }
 }
 
 /// Which library section to browse.
@@ -580,9 +623,24 @@ pub enum Event {
     #[serde(rename = "fairplayAuthResult")]
     FairPlayAuthResult { success: bool, detail: String },
 
+    /// The playlists songs can be added to, newest edit first.
+    #[serde(rename = "editablePlaylists")]
+    EditablePlaylists { playlists: Vec<PlaylistChoice> },
+
+    /// Something asked for has been done, in words for a person.
+    #[serde(rename = "notice")]
+    Notice { text: String },
+
     /// Something went wrong that a person should see.
     #[serde(rename = "error")]
     Error { detail: String },
+}
+
+/// A playlist offered as somewhere to put songs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaylistChoice {
+    pub id: String,
+    pub name: String,
 }
 
 /// One row of the queue.

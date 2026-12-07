@@ -328,6 +328,57 @@ impl Client {
         .await
     }
 
+    /// Make a library playlist, with `songs` (catalog ids) already in it.
+    /// Apple answers with the new playlist, whose `p.…` id is returned.
+    pub async fn create_playlist(&self, name: &str, songs: &[String]) -> Result<String> {
+        let body = serde_json::json!({
+            "attributes": { "name": name },
+            "relationships": { "tracks": { "data": song_refs(songs) } },
+        });
+        let res = self
+            .post_json("/me/library/playlists", &body)
+            .send()
+            .await
+            .map_err(Self::transport_error)
+            .context("creating playlist")?;
+        if !res.status().is_success() {
+            return Err(self.explain(res).await);
+        }
+        let parsed: Response<Resource<PlaylistAttributes>> =
+            res.json().await.context("decoding the new playlist")?;
+        parsed
+            .data
+            .into_iter()
+            .next()
+            .map(|p| p.id)
+            .context("Apple made the playlist but did not say which")
+    }
+
+    /// Append songs (catalog ids) to a library playlist. 204, no body.
+    pub async fn add_to_playlist(&self, playlist: &str, songs: &[String]) -> Result<()> {
+        let body = serde_json::json!({ "data": song_refs(songs) });
+        self.accepted(
+            self.post_json(&format!("/me/library/playlists/{playlist}/tracks"), &body),
+            "adding to playlist",
+        )
+        .await
+    }
+
+    /// As [`Client::post`], with a JSON body.
+    fn post_json(&self, path: &str, body: &serde_json::Value) -> reqwest::RequestBuilder {
+        let req = self
+            .http
+            .post(format!("{API_BASE}{path}"))
+            .bearer_auth(&self.developer_token)
+            .header("Origin", WEB_ORIGIN)
+            .header("Referer", WEB_REFERER)
+            .json(body);
+        match &self.music_user_token {
+            Some(t) => req.header("Music-User-Token", t.as_str()),
+            None => req,
+        }
+    }
+
     // There is deliberately no `remove_from_favorites`.
     //
     // Apple documents "Add resource to favorites" and publishes no counterpart.
@@ -1224,6 +1275,14 @@ fn artist_albums_of(resource: &ArtistResource) -> Vec<Album> {
         .and_then(|r| r.albums.as_ref())
         .map(|a| a.data.iter().cloned().map(Album::from).collect())
         .unwrap_or_default()
+}
+
+/// `{"id", "type": "songs"}` for each catalog id, as playlist writes take them.
+fn song_refs(songs: &[String]) -> Vec<serde_json::Value> {
+    songs
+        .iter()
+        .map(|id| serde_json::json!({ "id": id, "type": "songs" }))
+        .collect()
 }
 
 #[cfg(test)]

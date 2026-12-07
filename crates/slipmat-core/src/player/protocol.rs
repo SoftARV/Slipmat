@@ -116,15 +116,16 @@ pub enum Command {
     Hide,
     #[serde(rename = "authorize")]
     Authorize,
-    /// Take a song out of the library. Carries the **library** id (`i.…`), not
-    /// the catalog one — the two id spaces are not interchangeable and this
-    /// endpoint only knows the first.
+    /// Take a song or album out of the library. Carries the **library** id
+    /// (`i.…` or `l.…`), not the catalog one — the two id spaces are not
+    /// interchangeable and this endpoint only knows the first. `kind` is the
+    /// path segment, `songs` or `albums`; a sidecar older than it removes songs.
     ///
     /// Routed through the sidecar rather than `music/client.rs` because only
     /// MusicKit's own client can do it; Apple documents no REST endpoint. See
     /// issue #34.
     #[serde(rename = "removeFromLibrary")]
-    RemoveFromLibrary { id: String },
+    RemoveFromLibrary { id: String, kind: String },
     /// Un-star a song. Carries the **catalog** id, unlike the removal above.
     ///
     /// Also sidecar-only: the identical path over REST with our token answers
@@ -809,6 +810,7 @@ mod tests {
         // them yields a well-formed command that quietly does nothing.
         let remove = serde_json::to_value(Command::RemoveFromLibrary {
             id: "i.RBrxxaLS1BA3Jv5".into(),
+            kind: "songs".into(),
         })
         .unwrap();
         assert_eq!(remove["cmd"], "removeFromLibrary");
@@ -828,7 +830,11 @@ mod tests {
         );
 
         assert_eq!(
-            Command::RemoveFromLibrary { id: String::new() }.name(),
+            Command::RemoveFromLibrary {
+                id: String::new(),
+                kind: String::new(),
+            }
+            .name(),
             "removeFromLibrary"
         );
         assert_eq!(

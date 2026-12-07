@@ -521,9 +521,12 @@ const commands = {
   //     forms fail the same way they do over REST: `?ids[songs]=` gives 405 and
   //     `/songs?ids=` gives 400. Favourites are the other way round — there it
   //     is the query form that works.
-  removeFromLibrary: ({ id }) =>
-    libraryWrite('remove', id, () =>
-      music.api.delete('/v1/me/library/songs/' + encodeURIComponent(id))),
+  // `kind` is a path segment, so only the two this app removes get through.
+  removeFromLibrary: ({ id, kind = 'songs' }) =>
+    libraryWrite('remove', id, () => {
+      if (kind !== 'songs' && kind !== 'albums') throw new Error(`cannot remove ${kind}`)
+      return music.api.delete(`/v1/me/library/${kind}/` + encodeURIComponent(id))
+    }),
   unfavorite: ({ id }) =>
     libraryWrite('unfavorite', id, () =>
       music.api.delete('/v1/me/favorites?ids[songs]=' + encodeURIComponent(id))),

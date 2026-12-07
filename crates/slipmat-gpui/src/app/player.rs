@@ -250,6 +250,7 @@ impl Slipmat {
             return;
         };
         self.send(Request::Write {
+            kind: Default::default(),
             action: if favorite {
                 WriteAction::Favorite
             } else {
