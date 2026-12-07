@@ -234,12 +234,12 @@ impl Daemon {
         });
     }
 
-    /// What Discord should show: the playing track with its cover and its
-    /// place in time, or nothing while paused.
+    /// What Discord should show: the current track with its cover, its place
+    /// in time and in the queue, and its quality; nothing when none is.
     fn presence(&self) -> Option<crate::discord::Presence> {
         let model = self.model.borrow();
         let snap = model.snapshot();
-        if !snap.playing || snap.title.is_empty() {
+        if snap.title.is_empty() {
             return None;
         }
         let item = model.current_item()?;
@@ -261,6 +261,15 @@ impl Daemon {
                 .map(|id| format!("https://music.apple.com/song/{id}")),
             start_ms,
             end_ms: start_ms + snap.duration_ms as i64,
+            paused: !snap.playing,
+            quality: match (&snap.quality_codec, snap.quality_kbps) {
+                (Some(codec), Some(kbps)) => Some(format!("{codec} · {kbps} kbps")),
+                (Some(codec), None) => Some(codec.clone()),
+                (None, Some(kbps)) => Some(format!("{kbps} kbps")),
+                (None, None) => None,
+            },
+            place: Some((model.player.queue_position + 1, model.player.queue.len()))
+                .filter(|&(at, of)| at <= of),
         })
     }
 }

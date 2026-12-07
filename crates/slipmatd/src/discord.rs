@@ -17,7 +17,11 @@
 //! The protocol is Discord's local IPC: a Unix socket, frames of
 //! `[opcode u32 LE][length u32 LE][JSON]`, a handshake, then `SET_ACTIVITY`.
 //! Discord limits activity updates to five per twenty seconds, so only what a
-//! person would notice is sent: a new track, pause or play, a seek.
+//! person would notice is sent: a new track, pause or play, a seek, a change
+//! of quality or of place in the queue.
+//!
+//! A pause stays shown, saying so, rather than clearing the activity: a song
+//! held for a moment is still what you are listening to.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -43,7 +47,7 @@ const OFF: &str = "off";
 const HANDSHAKE: u32 = 0;
 const FRAME: u32 = 1;
 
-/// What Discord is asked to show. `None` clears it — paused, or nothing on.
+/// What Discord is asked to show. `None` clears it — nothing on.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Presence {
     pub track: String,
@@ -54,8 +58,14 @@ pub struct Presence {
     /// The song on music.apple.com, when it has a catalog id.
     pub link: Option<String>,
     /// Unix milliseconds: when the track would have started, and will end.
+    /// Meaningless while paused, and neither sent nor compared then.
     pub start_ms: i64,
     pub end_ms: i64,
+    pub paused: bool,
+    /// What is streaming, as "ALAC · 936 kbps", when the player says.
+    pub quality: Option<String>,
+    /// The track's place in the queue, from 1, and the queue's length.
+    pub place: Option<(usize, usize)>,
 }
 
 pub type Handle = watch::Sender<Option<Presence>>;
@@ -127,10 +137,14 @@ fn same(a: &Option<Presence>, b: &Option<Presence>) -> bool {
     match (a, b) {
         (None, None) => true,
         (Some(a), Some(b)) => {
+            let time_agrees = a.paused || (a.start_ms - b.start_ms).abs() < SEEK_MS;
             a.track == b.track
                 && a.title == b.title
                 && a.cover == b.cover
-                && (a.start_ms - b.start_ms).abs() < SEEK_MS
+                && a.paused == b.paused
+                && a.quality == b.quality
+                && a.place == b.place
+                && time_agrees
         }
         _ => false,
     }
@@ -193,24 +207,39 @@ async fn set_activity(stream: &mut UnixStream, presence: Option<&Presence>) -> a
     Ok(())
 }
 
-/// The activity: "Listening to", the title and artist, the cover, and the
-/// start and end so Discord draws its own progress bar.
+/// The activity: "Listening to", the title and artist, the cover with the
+/// album and quality under it, the place in the queue, and while
+/// playing the start and end so Discord draws its own progress bar.
 fn activity(p: &Presence) -> Value {
+    let state = if p.paused {
+        format!("已暫停 · {}", p.artist)
+    } else {
+        p.artist.clone()
+    };
+    let mut under_cover = vec![p.album.as_str()];
+    under_cover.extend(p.quality.as_deref());
     let mut activity = json!({
         // 2 is "Listening to".
         "type": 2,
         // Name the song in the member list rather than the application.
         "status_display_type": 2,
         "details": field(&p.title),
-        "state": field(&p.artist),
-        "timestamps": { "start": p.start_ms, "end": p.end_ms },
-        "assets": { "large_text": field(&p.album) },
+        "state": field(&state),
+        "assets": { "large_text": field(&under_cover.join(" · ")) },
     });
+    if !p.paused {
+        activity["timestamps"] = json!({ "start": p.start_ms, "end": p.end_ms });
+    }
     if let Some(cover) = &p.cover {
         activity["assets"]["large_image"] = json!(cover);
     }
     if let Some(link) = &p.link {
+        activity["details_url"] = json!(link);
         activity["buttons"] = json!([{ "label": "在 Apple Music 上聆聽", "url": link }]);
+    }
+    if let Some((at, of)) = p.place.filter(|&(_, of)| of > 1) {
+        // Drawn as "(3 of 12)" beside the state; the id only has to be stable.
+        activity["party"] = json!({ "id": "slipmat-queue", "size": [at, of] });
     }
     activity
 }
@@ -268,6 +297,9 @@ mod tests {
             link: Some("https://music.apple.com/song/1".into()),
             start_ms,
             end_ms: start_ms + 193_000,
+            paused: false,
+            quality: Some("ALAC · 936 kbps".into()),
+            place: Some((3, 12)),
         }
     }
 
@@ -288,6 +320,41 @@ mod tests {
         assert_eq!(a["state"], "米津玄師");
         assert_eq!(a["timestamps"]["end"], 194_000);
         assert_eq!(a["buttons"][0]["url"], "https://music.apple.com/song/1");
+        assert_eq!(
+            a["assets"]["large_text"],
+            "KICK BACK - Single · ALAC · 936 kbps"
+        );
+        assert_eq!(a["party"]["size"], json!([3, 12]));
+    }
+
+    #[test]
+    fn a_pause_is_shown_without_a_clock_and_a_paused_clock_never_updates() {
+        let paused = |start_ms| Presence {
+            paused: true,
+            ..presence(start_ms)
+        };
+        let a = activity(&paused(1_000));
+        assert_eq!(a["state"], "已暫停 · 米津玄師");
+        assert!(a.get("timestamps").is_none());
+        // While paused, "when it started" moves with the wall clock.
+        assert!(same(&Some(paused(1_000)), &Some(paused(60_000))));
+        assert!(!same(&Some(paused(1_000)), &Some(presence(1_000))));
+    }
+
+    #[test]
+    fn a_change_of_quality_or_place_is_worth_an_update() {
+        let base = presence(1_000);
+        let aac = Presence {
+            quality: Some("AAC · 256 kbps".into()),
+            ..presence(1_000)
+        };
+        let later = Presence {
+            place: Some((4, 12)),
+            ..presence(1_000)
+        };
+        for other in [aac, later] {
+            assert!(!same(&Some(base.clone()), &Some(other)));
+        }
     }
 
     #[test]
