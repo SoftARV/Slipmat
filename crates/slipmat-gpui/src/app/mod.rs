@@ -99,6 +99,9 @@ pub struct Slipmat {
     confirm_sign_out: bool,
     /// The same, for removing this library album.
     confirm_remove: Option<String>,
+    /// Every picture drawn goes through this, so decoded covers stay within
+    /// a budget instead of piling up in gpui's own cache.
+    covers: gpui::Entity<crate::covers::Covers>,
     settings: crate::settings::Settings,
     /// The page on screen leaving, and where to once it has.
     leaving: Option<motion::Leaving>,
@@ -313,6 +316,7 @@ impl Slipmat {
             accent_for: None,
             confirm_sign_out: false,
             confirm_remove: None,
+            covers: crate::covers::Covers::new(cx),
             row_menu: None,
             saying: None,
             said: 0,
@@ -820,7 +824,7 @@ impl Render for Slipmat {
             self.arriving_style(main).into_any_element()
         };
 
-        div()
+        let app = div()
             .id("slipmat")
             .key_context("Slipmat")
             .track_focus(&self.focus)
@@ -893,7 +897,10 @@ impl Render for Slipmat {
             .child(self.player(cx))
             .children(self.saying_layer())
             .children(self.row_menu_layer(cx))
-            .children(self.naming_layer(cx))
+            .children(self.naming_layer(cx));
+        gpui::image_cache(self.covers.clone())
+            .size_full()
+            .child(app)
     }
 }
 

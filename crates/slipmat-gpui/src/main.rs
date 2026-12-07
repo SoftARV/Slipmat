@@ -7,7 +7,9 @@
 
 mod app;
 mod art;
+mod covers;
 mod edit;
+mod gpu;
 mod icons;
 mod input;
 mod instance;
@@ -29,6 +31,7 @@ use app::{
 };
 
 fn main() {
+    gpu::select_present_drivers();
     let _instance = match instance::claim() {
         instance::Claim::First(lock) => lock,
         instance::Claim::Raised => {
