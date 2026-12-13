@@ -1,0 +1,25 @@
+[package]
+name = "slipmat-remote"
+description = "Control Slipmat from another device on the local network, over HTTP"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+slipmat-core = { path = "../slipmat-core" }
+
+anyhow.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# `io-std`: stdin is the leash to slipmatd (see `parent_gone`).
+tokio = { workspace = true, features = ["io-std"] }
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# On the tokio runtime already here. Default features are http1 + json +
+# query, which is the whole of what an iPhone Shortcut speaks.
+axum = "0.8"
+# Cover thumbnails inline in a vCard: the only way Shortcuts' "Choose from
+# List" will draw a picture beside a row.
+base64 = "0.22"

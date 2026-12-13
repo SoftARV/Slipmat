@@ -43,6 +43,12 @@ pub fn quality() -> Quality {
         .unwrap_or_default()
 }
 
+/// Whether to serve the LAN remote (`slipmat-remote`). Off unless chosen:
+/// it opens a port on the network.
+pub fn remote() -> bool {
+    read_file().is_some_and(|text| read(&text, "remote") == Some("on"))
+}
+
 pub fn set_quality(quality: Quality) {
     update("quality", quality.as_str());
 }

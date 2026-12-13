@@ -7,6 +7,7 @@ members = [
     "crates/slipmat",
     "crates/climat",
     "crates/slipmat-gpui",
+    "crates/slipmat-remote",
 ]
 
 # Shared so the two crates cannot drift apart on a version.

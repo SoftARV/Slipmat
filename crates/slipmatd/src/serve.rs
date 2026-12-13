@@ -345,6 +345,7 @@ pub async fn run() -> Result<()> {
         None => tracing::info!("discord presence is turned off"),
     }
     crate::park::start(&daemon);
+    crate::remote::start();
     if let Err(err) = slipmat_core::app_icon::apply() {
         tracing::warn!("app icon: {err:#}");
     }

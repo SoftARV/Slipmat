@@ -22,6 +22,7 @@ mod mixer;
 mod park;
 mod playlists;
 mod prefs;
+mod remote;
 mod serve;
 mod state;
 mod tray;
