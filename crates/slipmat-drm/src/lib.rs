@@ -239,7 +239,9 @@ impl DrmBackend {
     pub fn renew_lease(&self) -> Result<()> {
         if unsafe { ffi::drm_renew_lease() } != 0 {
             let detail = last_error().unwrap_or_default();
-            return Err(anyhow::anyhow!("renewing the playback lease failed: {detail}"));
+            return Err(anyhow::anyhow!(
+                "renewing the playback lease failed: {detail}"
+            ));
         }
         Ok(())
     }

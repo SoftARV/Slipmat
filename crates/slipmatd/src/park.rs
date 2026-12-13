@@ -87,7 +87,12 @@ fn parkable(daemon: &Daemon) -> bool {
     {
         return false;
     }
-    if !daemon.fairplay.borrow().as_ref().is_some_and(|fp| fp.is_ready()) {
+    if !daemon
+        .fairplay
+        .borrow()
+        .as_ref()
+        .is_some_and(|fp| fp.is_ready())
+    {
         return false;
     }
     let model = daemon.model.borrow();
