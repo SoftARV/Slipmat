@@ -409,6 +409,7 @@ impl Slipmat {
                     })
                     .child(section("APPEARANCE"))
                     .child(self.backgrounds(cx))
+                    .child(self.app_icon_row(cx))
                     .child(section("SESSION"))
                     .child(div().pb_4().text_color(muted()).child(
                         "Your sign-in lives in the playback engine's own session, the way \
@@ -544,6 +545,63 @@ impl Slipmat {
                     ),
                 )
             })
+    }
+
+    /// The app's icon: what it is now, and the way to change it or go back.
+    fn app_icon_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let shown = self
+            .app_icon
+            .clone()
+            .or_else(|| {
+                slipmat_core::paths::dev_icons().map(|d| {
+                    d.join(format!(
+                        "hicolor/scalable/apps/{}.svg",
+                        slipmat_core::APP_ID
+                    ))
+                })
+            })
+            .filter(|p| p.is_file());
+        let face = match shown {
+            Some(path) => gpui::img(path).size_full().into_any_element(),
+            None => div().size_full().bg(surface()).into_any_element(),
+        };
+        let mut buttons = div().flex().gap_2().child(label_button(
+            "choose-icon",
+            None,
+            "Choose an icon…",
+            false,
+            cx,
+            |this, cx| this.choose_app_icon(cx),
+        ));
+        if self.app_icon.is_some() {
+            buttons = buttons.child(label_button(
+                "reset-icon",
+                None,
+                "Use the original",
+                false,
+                cx,
+                |this, cx| this.reset_app_icon(cx),
+            ));
+        }
+        div()
+            .pt_2()
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(div().size(px(56.)).flex_shrink_0().child(face))
+            .child(
+                div().flex().flex_col().gap_2().child(buttons).child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(dim())
+                        .child(match &self.icon_failed {
+                            Some(why) => why.clone(),
+                            None => "A square PNG or JPEG. Shown in the launcher, the taskbar \
+                                     and the tray."
+                                .to_string(),
+                        }),
+                ),
+            )
     }
 
     /// What a swatch shows: the picture for `Image`, else a small drawing of

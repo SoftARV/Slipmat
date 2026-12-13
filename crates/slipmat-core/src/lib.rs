@@ -8,6 +8,7 @@
 //! lifetime, our mirror of its state, and the catalog client.
 
 pub mod accent;
+pub mod app_icon;
 pub mod artwork;
 pub mod catalog;
 pub mod clock;

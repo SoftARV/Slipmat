@@ -93,6 +93,10 @@ pub struct Slipmat {
     art: Art,
     /// The background picture as drawn: the scaled copy, once it is made.
     backdrop: Option<std::path::PathBuf>,
+    /// The app icon a person chose, as kept; `None` is the shipped one.
+    app_icon: Option<std::path::PathBuf>,
+    /// Why the last icon change did not take, until the next one.
+    icon_failed: Option<String>,
     /// The cover the accent was last taken from.
     accent_for: Option<String>,
     /// Sign out was pressed once; the second press is the one that counts.
@@ -313,6 +317,8 @@ impl Slipmat {
             volume_bounds: Rc::new(Cell::new(None)),
             art,
             backdrop: None,
+            app_icon: slipmat_core::app_icon::current(),
+            icon_failed: None,
             accent_for: None,
             confirm_sign_out: false,
             confirm_remove: None,
@@ -371,6 +377,57 @@ impl Slipmat {
             });
         })
         .detach();
+    }
+
+    /// Ask for a picture and make it the app's icon everywhere it is shown.
+    pub(super) fn choose_app_icon(&mut self, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Use as icon".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let Ok(work) = this.update(cx, |_, cx| {
+                cx.background_executor()
+                    .spawn(async move { slipmat_core::app_icon::set(&path) })
+            }) else {
+                return;
+            };
+            let kept = work.await;
+            let _ = this.update(cx, |this, cx| this.icon_changed(kept.map(Some), cx));
+        })
+        .detach();
+    }
+
+    pub(super) fn reset_app_icon(&mut self, cx: &mut Context<Self>) {
+        let result = slipmat_core::app_icon::reset().map(|()| None);
+        self.icon_changed(result, cx);
+    }
+
+    fn icon_changed(
+        &mut self,
+        result: anyhow::Result<Option<std::path::PathBuf>>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(kept) => {
+                self.app_icon = kept;
+                self.icon_failed = None;
+            }
+            Err(err) => {
+                eprintln!("slipmat-gpui: app icon: {err:#}");
+                self.icon_failed = Some(format!("{err:#}"));
+            }
+        }
+        self.send(Request::IconChanged);
+        cx.notify();
     }
 
     /// Make the copy of the chosen picture that is drawn, off the window's

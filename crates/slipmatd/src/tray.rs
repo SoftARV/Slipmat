@@ -36,6 +36,8 @@ pub struct Playing {
 pub struct Tray {
     now: Playing,
     actions: UnboundedSender<Action>,
+    /// The icon a person chose, or `None` for the shipped one by name.
+    custom: Option<ksni::Icon>,
 }
 
 pub type Handle = ksni::Handle<Tray>;
@@ -48,6 +50,7 @@ pub async fn start() -> Option<(Handle, UnboundedReceiver<Action>)> {
     let tray = Tray {
         now: Playing::default(),
         actions,
+        custom: chosen_icon(),
     };
     match tray.spawn().await {
         Ok(handle) => Some((handle, chosen)),
@@ -58,7 +61,23 @@ pub async fn start() -> Option<(Handle, UnboundedReceiver<Action>)> {
     }
 }
 
+/// The chosen icon's pixels. Sent as a pixmap because a host looks a name up
+/// in themes, and a chosen picture is a file in none of them.
+fn chosen_icon() -> Option<ksni::Icon> {
+    let (side, data) = slipmat_core::app_icon::argb(64)?;
+    let side = side as i32;
+    Some(ksni::Icon {
+        width: side,
+        height: side,
+        data,
+    })
+}
+
 impl Tray {
+    pub fn reload_icon(&mut self) {
+        self.custom = chosen_icon();
+    }
+
     pub fn show(&mut self, now: Playing) {
         self.now = now;
     }
@@ -92,8 +111,16 @@ impl ksni::Tray for Tray {
         "Slipmat".into()
     }
 
+    /// Empty when there is a chosen icon: hosts prefer a name to a pixmap.
     fn icon_name(&self) -> String {
-        slipmat_core::APP_ID.into()
+        match self.custom {
+            Some(_) => String::new(),
+            None => slipmat_core::APP_ID.into(),
+        }
+    }
+
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        self.custom.clone().into_iter().collect()
     }
 
     /// The build tree's icons, so `cargo run` shows the real icon rather than
@@ -148,6 +175,7 @@ mod tests {
         let mut tray = Tray {
             now: Playing::default(),
             actions,
+            custom: None,
         };
         assert_eq!(tray.summary(), "沒有播放中的歌曲");
         tray.show(Playing {

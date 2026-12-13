@@ -345,6 +345,9 @@ pub async fn run() -> Result<()> {
         None => tracing::info!("discord presence is turned off"),
     }
     crate::park::start(&daemon);
+    if let Err(err) = slipmat_core::app_icon::apply() {
+        tracing::warn!("app icon: {err:#}");
+    }
     let tray_daemon = daemon.clone();
     tokio::task::spawn_local(async move {
         let Some((handle, mut chosen)) = crate::tray::start().await else {
@@ -1269,6 +1272,14 @@ fn answer(
         Request::Raise => {
             if daemon.windows.get() > 0 {
                 daemon.publish(Event::Raise);
+            }
+            None
+        }
+        Request::IconChanged => {
+            if let Some(handle) = daemon.tray.borrow().clone() {
+                tokio::task::spawn_local(async move {
+                    handle.update(|tray| tray.reload_icon()).await;
+                });
             }
             None
         }

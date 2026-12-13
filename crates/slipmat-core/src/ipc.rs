@@ -173,6 +173,11 @@ pub enum Request {
     #[serde(rename = "raise")]
     Raise,
 
+    /// The app icon was chosen or reset ([`crate::app_icon`]): the tray
+    /// should draw it again.
+    #[serde(rename = "iconChanged")]
+    IconChanged,
+
     /// The current track's lyrics, as far as the daemon has them. Asked for on
     /// attach for the same reason as `stage`: [`Event::Lyrics`] only fires when
     /// the track changes or a fetch lands.
