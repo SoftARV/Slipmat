@@ -16,6 +16,7 @@ APPID    = dev.miguelrincon.Slipmat
 # climat has an id of its own because it is a separate program with a separate
 # entry — a terminal one, launched by the desktop into a terminal.
 CLIMAT   = dev.miguelrincon.Climat
+GPUI     = $(APPID).Gpui
 SIDECAR  = $(DATADIR)/slipmat/sidecar
 
 ICON_SIZES = 16 32 48 64 128 256 512
@@ -24,8 +25,12 @@ ICON_SIZES = 16 32 48 64 128 256 512
         dev-install uninstall clean flatpak flatpak-bundle aur aur-publish
 all: build
 
+# slipmat-gpui is built alone: one build unifies features, and ksni and the
+# GTK client's ashpd turn on zbus's `tokio`, which panics gpui's file chooser
+# ("no reactor running") because gpui's threads are not in a tokio runtime.
 build:
-	cargo build --release
+	cargo build --release --workspace --exclude slipmat-gpui
+	cargo build --release -p slipmat-gpui
 
 run:
 	cargo run
@@ -114,8 +119,12 @@ install: build install-sidecar dev-install
 	install -Dm755 target/release/slipmat $(BINDIR)/slipmat
 	install -Dm755 target/release/slipmatd $(BINDIR)/slipmatd
 	install -Dm755 target/release/climat $(BINDIR)/climat
-	install -Dm644 packaging/systemd/slipmatd.service \
-		$(DATADIR)/systemd/user/slipmatd.service
+	install -Dm755 target/release/slipmat-gpui $(BINDIR)/slipmat-gpui
+	install -Dm755 target/release/slipmat-remote $(BINDIR)/slipmat-remote
+	@# The unit names /usr/bin, which is a package's prefix and not this one.
+	install -d $(DATADIR)/systemd/user
+	sed 's|^ExecStart=.*|ExecStart=$(BINDIR)/slipmatd|' packaging/systemd/slipmatd.service \
+		> $(DATADIR)/systemd/user/slipmatd.service
 	@echo "Installed to $(PREFIX). Launch 'Slipmat' from the app grid, or run 'slipmat' — or 'climat' for the terminal."
 
 install-sidecar: sidecar
@@ -130,6 +139,7 @@ install-sidecar: sidecar
 dev-install:
 	install -Dm644 data/$(APPID).desktop $(DATADIR)/applications/$(APPID).desktop
 	install -Dm644 data/$(CLIMAT).desktop $(DATADIR)/applications/$(CLIMAT).desktop
+	install -Dm644 data/$(GPUI).desktop $(DATADIR)/applications/$(GPUI).desktop
 	install -Dm644 data/icons/hicolor/scalable/apps/$(APPID).svg \
 		$(DATADIR)/icons/hicolor/scalable/apps/$(APPID).svg
 	install -Dm644 data/icons/hicolor/scalable/apps/$(CLIMAT).svg \
@@ -163,9 +173,14 @@ dev-install:
 uninstall:
 	rm -f $(BINDIR)/slipmat
 	rm -f $(BINDIR)/climat
+	rm -f $(BINDIR)/slipmat-gpui
+	rm -f $(BINDIR)/slipmatd
+	rm -f $(DATADIR)/systemd/user/slipmatd.service
+	rm -f $(BINDIR)/slipmat-remote
 	rm -rf $(DATADIR)/slipmat
 	rm -f $(DATADIR)/applications/$(APPID).desktop
 	rm -f $(DATADIR)/applications/$(CLIMAT).desktop
+	rm -f $(DATADIR)/applications/$(GPUI).desktop
 	rm -f $(DATADIR)/icons/hicolor/scalable/apps/$(APPID).svg
 	rm -f $(DATADIR)/icons/hicolor/scalable/apps/$(CLIMAT).svg
 	rm -f $(DATADIR)/icons/hicolor/symbolic/apps/$(APPID)-symbolic.svg

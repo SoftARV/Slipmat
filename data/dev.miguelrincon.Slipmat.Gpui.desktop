@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Slipmat (GPUI)
+GenericName=Music Player
+Comment=Play your Apple Music library natively on Linux
+Exec=slipmat-gpui
+# The same icon as the GTK client: it is the same app, drawn another way.
+Icon=dev.miguelrincon.Slipmat
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=Music;Apple;Player;Audio;Playlist;Streaming;
+StartupNotify=true
+# The window's app_id, set in slipmat-gpui's main.rs. A taskbar ties the window
+# to this entry — and so to its icon — by it.
+StartupWMClass=dev.miguelrincon.Slipmat.Gpui
